@@ -1,4 +1,4 @@
-function homeconfig --wraps='nvim ~/.config/home-manager/home.nix' --description 'alias homeconfig=nvim ~/.config/home-manager/home.nix'
-  nvim ~/.config/home-manager/home.nix $argv
-        
+function homeconfig --description 'open the declarative Home Manager module'
+    nvim ~/dotfiles/modules/home/default.nix $argv
+
 end

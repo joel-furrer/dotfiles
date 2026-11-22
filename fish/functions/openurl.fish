@@ -6,5 +6,5 @@ function openurl
 
     set url $argv[1]
     echo "[INFO]: opening '$url'..."
-    /mnt/c/Windows/System32/cmd.exe /C "start $url" > /dev/null 2>&1
+    xdg-open "$url" >/dev/null 2>&1
 end

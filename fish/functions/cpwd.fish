@@ -1,4 +1,4 @@
-function cpwd --wraps='pwd | clip.exe' --description 'alias cpwd=pwd | clip.exe'
-  pwd | clip.exe $argv
-        
+function cpwd --wraps='pwd | wl-copy' --description 'copy the current directory to the Wayland clipboard'
+    pwd | wl-copy
+
 end

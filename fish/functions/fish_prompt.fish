@@ -1,16 +1,16 @@
 function fish_prompt
     set_color -o red
     echo -n '['
-    
+
     set_color yellow
     echo -n (whoami)
-    
+
     set_color green
     echo -n '@'
-    
+
     set_color blue
     echo -n (hostname -s)
-    
+
     set_color red
     echo -n '] '
 

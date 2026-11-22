@@ -1,4 +1,4 @@
 function cdconfig --wraps='cd ~/.config' --description 'alias cdconfig=cd ~/.config'
-  cd ~/.config $argv
-        
+    cd ~/.config $argv
+
 end
