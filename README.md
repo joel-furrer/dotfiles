@@ -102,6 +102,24 @@ The configuration checks `blink.cmp`'s native library and runs its Rust build
 only when the artifact for the current plugin commit is missing. Later starts
 reuse the built artifact without rebuilding.
 
+## KDE Plasma
+
+Plasma Manager is imported as a Home Manager module and defines the personal
+Plasma profile in `modules/home/plasma.nix`. It installs the versioned
+`kde/color-schemes/GruvboxColors.colors` into the user's XDG data directory,
+sets the Breeze Dark global theme, Gruvbox color scheme, Breeze Dark icons and
+the Breeze cursor theme. The desktop background is the solid color `#2e2e2e`.
+
+The generated panel is at the top, 40 pixels high, and contains the Nix-icon
+application launcher, pager, icon-only task manager, spacer, system tray,
+digital clock and show-desktop button. Plasma Manager recreates the panel at
+login so it does not retain display, activity, session or other host-specific
+state from a Plasma export. The profile also sets the relevant overview,
+tiling, launcher and task-manager shortcuts and disables Plasma animations.
+
+The `kde/reference/` directory is deliberately ignored. It is only a local
+migration source and must not be added to Git.
+
 ## Repository layout
 
 ```text
@@ -109,7 +127,7 @@ flake.nix                     flake outputs and inputs
 hosts/vm/                     VM hardware, hostname and GRUB
 modules/nixos/                shared system, desktop and user modules
 modules/home/                 Home Manager program modules
-fish/, kitty/, nvim/          source configuration files
+fish/, kitty/, nvim/, kde/    source configuration files
 ```
 
 `fish/fish_variables` is retained as historical source data but is deliberately

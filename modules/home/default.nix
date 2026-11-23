@@ -5,6 +5,7 @@
     ./git.nix
     ./kitty.nix
     ./neovim.nix
+    ./plasma.nix
   ];
 
   home = {

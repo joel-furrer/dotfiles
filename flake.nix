@@ -7,10 +7,20 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    plasma-manager = {
+      url = "github:nix-community/plasma-manager";
+      inputs.home-manager.follows = "home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    { nixpkgs, home-manager, ... }:
+    {
+      nixpkgs,
+      home-manager,
+      plasma-manager,
+      ...
+    }:
     {
       nixosConfigurations.vm = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
@@ -25,7 +35,12 @@
               useGlobalPkgs = true;
               useUserPackages = true;
               backupFileExtension = "hm-backup";
-              users.joel = import ./modules/home;
+              users.joel = {
+                imports = [
+                  plasma-manager.homeModules.plasma-manager
+                  ./modules/home
+                ];
+              };
               extraSpecialArgs = {
                 dotfilesRoot = ./.;
               };
