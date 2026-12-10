@@ -13,7 +13,6 @@
         go
         gomarkdoc
         jsonfmt
-        lf
         openssl
         pgformatter
         pv
