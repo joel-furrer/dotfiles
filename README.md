@@ -1,135 +1,138 @@
 # NixOS dotfiles
 
-This repository is a self-contained NixOS flake for declarative system and user
-deployments. The `vm` output configures the tested VirtualBox VM and integrates
-Home Manager as a NixOS module.
+| Flake output | System | Profile |
+| --- | --- | --- |
+| `nixosConfigurations.vm` | VirtualBox, x86_64, BIOS/GRUB | Shared tools and KDE Plasma |
+| `nixosConfigurations.wsl-work` | NixOS-WSL, x86_64 | Shared tools, Windows integration and work packages |
 
-The canonical public source, after publication, is
-<https://github.com/joel-furrer/dotfiles>. The tested VM can then be deployed
-directly from GitHub without a local clone:
+Both hosts use the same locked `nixos-unstable` input and run Home Manager as a NixOS module. Both system and home configurations use `stateVersion = "26.05"`. The public WSL configuration builds on its own. The existing work installation uses the private extension described below.
 
-```sh
-sudo nixos-rebuild switch --flake github:joel-furrer/dotfiles#vm
+## Architecture
+
+`import-tree` loads every Nix file under `modules/` into one flake-parts evaluation. Features contribute NixOS modules to the `base`, `desktop` and `wsl` profiles. Each profile has type `deferredModule`. Nix merges its contributions when a host imports it. For example, `modules/fish.nix` sets the login shell and manages the user's Fish files together. [Dendritic pattern](https://github.com/mightyiam/dendritic) · [flake-parts](https://flake.parts/) · [import-tree](https://github.com/vic/import-tree)
+
+| Path | Purpose |
+| --- | --- |
+| `flake.nix` | Inputs and flake-parts entry point |
+| `modules/profiles.nix` | Profile declarations |
+| `modules/hosts/{vm,wsl-work}.nix` | Host composition |
+| `modules/account.nix` | User account and Home Manager integration |
+| `modules/{fish,git,direnv,neovim}.nix` | Shared program configuration |
+| `modules/{desktop,plasma,kitty}.nix` | Desktop, Plasma settings and terminal |
+| `modules/clipboard-browser.nix` | KDE utilities and Windows clipboard integration |
+| `modules/{cli,nix,system,wsl}.nix` | CLI tools, Nix settings, system defaults and WSL |
+| `hosts/vm/hardware-configuration.nix` | VM hardware configuration |
+| `hosts/wsl-work/packages.nix` | Additional work packages imported by the WSL host module |
+| `fish/`, `nvim/`, `kitty/`, `kde/` | Application and desktop configuration files |
+
+**Adding a feature.** For example, create `modules/fzf.nix` with the following contents and add it to Git to enable Fish integration on both hosts.
+
+```nix
+{
+  profiles.base.home-manager.users.joel.programs.fzf = {
+    enable = true;
+    enableFishIntegration = true;
+  };
+}
 ```
 
-The URL does not replace the host prerequisites: NixOS, a matching hardware
-configuration, network access and an administrative user are still required.
+**Adding a host.** Create a top-level module under `modules/hosts/`. Define `flake.nixosConfigurations.<name>` with `inputs.nixpkgs.lib.nixosSystem` and import the relevant entries from `config.profiles` in its module list. Set the host platform, boot configuration and the host's existing `system.stateVersion`. Put hardware files under `hosts/<name>/`. Add a profile when several features need to target the same new group of hosts.
 
-## Requirements
+## Installation
 
-- NixOS on an `x86_64-linux` host
-- Git, network access and flakes enabled for the first deployment
-- a host-specific `hardware-configuration.nix`
-- an existing `joel` account with sudo access for the bootstrap
-
-Do not copy the VM hardware file to another machine. Secrets, SSH private keys,
-passwords and generated user state do not belong in this repository.
-
-## Bootstrap and deploy the VM
+Start with NixOS, flakes enabled, Git, network access and an account with sudo access. Add new source files to Git before building from a Git checkout. To get a fresh copy, run
 
 ```sh
-git clone git@github.com:joel-furrer/dotfiles.git ~/dotfiles
+git clone https://github.com/joel-furrer/dotfiles.git ~/dotfiles
 cd ~/dotfiles
-sudo nixos-rebuild switch --flake .#vm
 ```
 
-For the published repository, the clone URL is
-`https://github.com/joel-furrer/dotfiles.git`.
-
-The repository does not set a password or store a password hash. Preserve the
-existing account during the first switch or provision its credential out of
-band. The tested VM uses legacy BIOS and GRUB on `/dev/sda`; it does not use
-systemd-boot or EFI variables.
-
-Before switching, a non-destructive build can be run with:
+**VirtualBox VM.** The hardware file targets the existing VM with GRUB on `/dev/sda`. Before a fresh installation, check the root filesystem UUID and swap configuration. Preserve the credentials for `joel` during migration or set them during installation. Run these commands on the VM.
 
 ```sh
 nix flake check
-nix build .#nixosConfigurations.vm.config.system.build.toplevel
-```
-
-## Add a host
-
-1. Generate the hardware configuration on that host with
-   `nixos-generate-config`.
-2. Add `hosts/<name>/default.nix` and its generated
-   `hardware-configuration.nix`.
-3. Add a `nixosConfigurations.<name>` entry in `flake.nix` importing the shared
-   modules and the new host directory.
-4. Select the correct boot loader for that host and preserve its existing
-   `system.stateVersion`.
-5. Build before switching:
-
-```sh
-nix build .#nixosConfigurations.<name>.config.system.build.toplevel
-sudo nixos-rebuild switch --flake .#<name>
-```
-
-## Update
-
-```sh
-cd ~/dotfiles
-nix flake update
-nix flake check
-nix build .#nixosConfigurations.vm.config.system.build.toplevel
+nix build --no-link .#nixosConfigurations.vm.config.system.build.toplevel
 sudo nixos-rebuild switch --flake .#vm
 ```
 
-Review `flake.lock` and the build result before activating an update. Never
-increase `system.stateVersion` or `home.stateVersion` merely because inputs were
-updated.
+**Fresh WSL installation.** Install the NixOS-WSL distribution on Windows, start it and clone this repository inside it. The default user is `joel`. For a fresh public installation, run the commands below. For the existing work installation, follow the private WSL instructions. [NixOS-WSL installation guide](https://nix-community.github.io/NixOS-WSL/)
+
+```sh
+nix build --no-link .#nixosConfigurations.wsl-work.config.system.build.toplevel
+sudo nixos-rebuild switch --flake .#wsl-work
+```
+
+During the initial migration, Home Manager backs up conflicting unmanaged files such as an existing Neovim `init.lua` with the suffix `.hm-backup`. If that name already exists, archive the older backup before switching. Neovim user data, its plugin lock file and Fish universal variables stay writable by the user.
+
+## Fish
+
+| Command | Action |
+| --- | --- |
+| `tr` | Run `eza --tree --icons` |
+| `cl` | Run `clear` |
+| `l` | Run `lsd -l` |
+| `ls` | Run `lsd` |
+| `cpwd` | Copy the current absolute path to the clipboard without a trailing newline |
+
+The four command wrappers accept additional arguments. On KDE, `cpwd` uses the Wayland clipboard. On WSL it uses the Windows clipboard through PowerShell, which requires Windows interop and `powershell.exe` on the WSL path. Neovim uses the same system clipboard. Home Manager installs the functions and the custom prompt from `fish/functions/`, removes obsolete managed links on activation and enables the Direnv hook.
+
+## Private WSL extension
+
+The existing work installation extends the public host with local certificates, network settings and a Forgejo service. Its private flake reads the additional sources from `/etc/nixos` and pins Forgejo through a separate package input. The rest of the system uses the shared unstable input. Forgejo repositories and its database are runtime data. Nix copies local flake inputs into the locally readable Nix store. Keep credentials in protected runtime files.
+
+A minimal private flake consuming the published configuration looks like this. Keep the existing work flake and its additional inputs when updating that installation.
+
+```nix
+{
+  inputs.dotfiles.url = "github:joel-furrer/dotfiles";
+  outputs = { dotfiles, ... }: {
+    nixosConfigurations.wsl-work = dotfiles.nixosConfigurations.wsl-work.extendModules {
+      modules = [ ./configuration.nix ];
+    };
+  };
+}
+```
+
+For an initial deployment, check and build the prepared private flake from its directory. Create a new private destination and install the flake there. The original flake at `/etc/nixos/flake.nix` remains available for rollback.
+
+```sh
+nix flake check "path:$PWD"
+nix build --no-link "path:$PWD#nixosConfigurations.wsl-work.config.system.build.toplevel"
+sudo mkdir -m 0700 /etc/nixos/wsl-work &&
+  sudo cp flake.nix flake.lock configuration.nix /etc/nixos/wsl-work/ &&
+  sudo nixos-rebuild switch --flake 'path:/etc/nixos/wsl-work#wsl-work'
+```
+
+WSL reads the existing work Git identity from `~/.gitconfig`. You can also set it per repository or with `includeIf.gitdir`. The VM defines a personal default. Run `git var GIT_AUTHOR_IDENT` in a project to check the effective identity.
+
+## Updates
+
+For public feature changes, validate both hosts. For a package update, update the relevant input in the public checkout and review the lock diff before building.
+
+```sh
+nix flake update nixpkgs
+git diff -- flake.lock
+nix flake check
+nix build --no-link .#nixosConfigurations.vm.config.system.build.toplevel .#nixosConfigurations.wsl-work.config.system.build.toplevel
+```
+
+Activate the VM from its updated checkout with the VM command above. For the existing WSL installation, publish the public commit first. When moving off the migration snapshot, change the private flake's `dotfiles.url` from `path:./dotfiles` to `github:joel-furrer/dotfiles`. Update only the private `dotfiles` input, review its revision, then check, build and activate the extended host.
+
+```sh
+sudo nix flake update --flake path:/etc/nixos/wsl-work dotfiles
+sudo nix flake check --no-update-lock-file path:/etc/nixos/wsl-work
+sudo nix build --no-link --no-update-lock-file 'path:/etc/nixos/wsl-work#nixosConfigurations.wsl-work.config.system.build.toplevel'
+sudo nixos-rebuild switch --flake 'path:/etc/nixos/wsl-work#wsl-work'
+```
+
+Update the private `certificates` or `extensions` inputs individually when their local sources change. The private Forgejo pin has its own update cycle.
 
 ## Rollback
 
-For the previous generation at runtime:
+On either host, `sudo nixos-rebuild switch --rollback` activates the previous available system generation, including Home Manager. If the VM fails to boot, select an older generation in GRUB. On WSL, use `wsl -d NixOS -u root` from PowerShell to run the rollback. If needed, terminate the distribution with `wsl --terminate NixOS` and restart it. Use the distribution name shown by `wsl -l -v`. The original work configuration can also be activated with `sudo nixos-rebuild switch --flake /etc/nixos#nixos`. Service databases and user files require their own backups.
 
-```sh
-sudo nixos-rebuild switch --rollback
-```
+## Neovim and KDE
 
-For a boot failure, select an older NixOS generation in the GRUB menu. A normal
-successful rebuild remains idempotent and creates a recoverable generation.
+The shared `nvim/init.lua` uses Neovim's `vim.pack`. On first launch, the plugins, five web Treesitter parsers and native Blink build require network access. Neovim stores plugin revisions in the user's `nvim-pack-lock.json`. Blink builds its library with Cargo when needed. Svelte, Nix and Lua use nvim-lspconfig. Rustaceanvim starts rust-analyzer. Nix supplies language servers, compilers, Rust standard library sources and the Treesitter CLI.
 
-## Neovim plugins
-
-Neovim 0.12 provides `vim.pack.add`. On the first Neovim start the Lua
-configuration clones plugin sources from their upstream Git repositories into
-the user's data directory. The flake locks Neovim and all system dependencies,
-but these plugin revisions are not pinned by `flake.lock`; therefore this part
-is not fully reproducible and requires network access on first start. Git,
-ripgrep, a C compiler, Make, Rust and Cargo are supplied declaratively.
-The configuration checks `blink.cmp`'s native library and runs its Rust build
-only when the artifact for the current plugin commit is missing. Later starts
-reuse the built artifact without rebuilding.
-
-## KDE Plasma
-
-Plasma Manager is imported as a Home Manager module and defines the personal
-Plasma profile in `modules/home/plasma.nix`. It installs the versioned
-`kde/color-schemes/GruvboxColors.colors` into the user's XDG data directory,
-sets the Breeze Dark global theme, Gruvbox color scheme, Breeze Dark icons and
-the Breeze cursor theme. The desktop background is the solid color `#2e2e2e`.
-
-The generated panel is at the top, 40 pixels high, and contains the Nix-icon
-application launcher, pager, icon-only task manager, spacer, system tray,
-digital clock and show-desktop button. Plasma Manager recreates the panel at
-login so it does not retain display, activity, session or other host-specific
-state from a Plasma export. The profile also sets the relevant overview,
-tiling, launcher and task-manager shortcuts and disables Plasma animations.
-
-The `kde/reference/` directory is deliberately ignored. It is only a local
-migration source and must not be added to Git.
-
-## Repository layout
-
-```text
-flake.nix                     flake outputs and inputs
-hosts/vm/                     VM hardware, hostname and GRUB
-modules/nixos/                shared system, desktop and user modules
-modules/home/                 Home Manager program modules
-fish/, kitty/, nvim/, kde/    source configuration files
-```
-
-`fish/fish_variables` is retained as historical source data but is deliberately
-not deployed: universal variables are mutable, machine-specific state and must
-not be linked read-only into a Home Manager generation.
+Plasma Manager configures the VM with Breeze Dark, Gruvbox, a top panel and the existing keyboard shortcuts. The desktop profile includes Kitty and JetBrainsMono Nerd Font. Git ignores the local KDE reference files.

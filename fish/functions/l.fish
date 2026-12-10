@@ -1,4 +1,3 @@
-function l --wraps='ls -alh' --wraps='lsd -lah' --description 'alias l=lsd -lah'
-    lsd -lah $argv
-
+function l --wraps='lsd -l'
+    command lsd -l $argv
 end
