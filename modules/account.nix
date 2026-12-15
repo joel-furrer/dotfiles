@@ -1,7 +1,5 @@
-{ inputs, ... }:
 {
   profiles.base = {
-    imports = [ inputs.home-manager.nixosModules.home-manager ];
     users.users.joel = {
       isNormalUser = true;
       description = "joel";

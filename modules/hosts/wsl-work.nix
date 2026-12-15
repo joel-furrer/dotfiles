@@ -4,6 +4,7 @@
 
   flake.nixosConfigurations.wsl-work = inputs.nixpkgs.lib.nixosSystem {
     modules = [
+      inputs.home-manager.nixosModules.home-manager
       config.profiles.base
       config.profiles.wsl
       {

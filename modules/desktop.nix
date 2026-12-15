@@ -3,12 +3,7 @@
     { lib, pkgs, ... }:
     {
       fonts.packages = [ pkgs.nerd-fonts.jetbrains-mono ];
-      environment.systemPackages = [ pkgs.firefox ];
-
-      services.xserver.xkb = {
-        layout = "ch";
-        variant = "de_nodeadkeys";
-      };
+      programs.firefox.enable = true;
 
       services.displayManager.sddm = {
         enable = true;

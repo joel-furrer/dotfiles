@@ -4,3 +4,9 @@
 id_*
 result
 kde/reference/
+
+# Machine-local inputs
+secrets/
+wireguard/
+*.pem
+CiscoPacketTracer_*.deb
