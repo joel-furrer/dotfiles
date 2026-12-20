@@ -31,7 +31,6 @@ in
         "driverRegistration"
         "odbcIni"
         "driverConfiguration"
-        "clientAccounts"
         "clientPaths"
         "tunnelConfig"
       ]
@@ -39,6 +38,10 @@ in
         sopsFile = encrypted;
       })
     // {
+      clientAccounts = {
+        sopsFile = encrypted;
+        neededForUsers = true;
+      };
       clientMounts = {
         sopsFile = encrypted;
         path = "/run/systemd/system/swiss-address.service.d/50-client.conf";
@@ -47,6 +50,33 @@ in
     };
   sops.templates."swiss-address-libraries".content =
     "LD_LIBRARY_PATH=${config.sops.placeholder.clientLibraryPath}:${libraries}";
+
+  # Transfer former NixOS-managed entries to sysusers without deleting their
+  # passwd, shadow or group records during the first switch.
+  system.activationScripts.adoptClientAccount = {
+    deps = [ "setupSecretsForUsers" ];
+    text = ''
+      ${pkgs.python3}/bin/python3 - ${secrets.clientAccounts.path} <<'PYTHON' || exit 1
+      import os
+      import shlex
+      import sys
+      import tempfile
+      from pathlib import Path
+
+      for line in Path(sys.argv[1]).read_text().splitlines():
+          kind, name, *_ = shlex.split(line)
+          ledger = Path("/var/lib/nixos") / {"u": "declarative-users", "g": "declarative-groups"}[kind]
+          entries = ledger.read_text().split() if ledger.exists() else []
+          if name in entries:
+              entries.remove(name)
+              with tempfile.NamedTemporaryFile(mode="w", dir=ledger.parent, delete=False) as out:
+                  os.fchmod(out.fileno(), ledger.stat().st_mode & 0o777)
+                  out.write(" ".join(entries))
+              os.replace(out.name, ledger)
+      PYTHON
+    '';
+  };
+  system.activationScripts.users.deps = [ "adoptClientAccount" ];
 
   systemd.services.swiss-address-client-setup = {
     description = "Provision the native database client account and home permissions";
