@@ -4,18 +4,20 @@
 | --- | --- | --- |
 | `nixosConfigurations.school-laptop` | HP EliteBook, x86_64, UEFI/systemd-boot | Shared tools, KDE Plasma and school software |
 | `nixosConfigurations.wsl-work` | NixOS-WSL, x86_64 | Shared tools, Windows integration and work packages |
+| `nixosConfigurations.homelab` | Ryzen 9 9950X, x86_64, UEFI/systemd-boot | [Headless development host, Forgejo and private remote access](hosts/homelab/README.md) |
 
 The laptop runs NixOS 26.05. WSL uses the locked `nixos-unstable` input. Each host imports its matching Home Manager NixOS module and sets the system and home `stateVersion` to `"26.05"`. The public WSL host builds independently. The existing work installation uses the private extension described below.
 
 ## Architecture
 
-`import-tree` loads every Nix file under `modules/` into one flake-parts evaluation. Features contribute NixOS modules to the `base`, `desktop` and `wsl` profiles. Each profile has type `deferredModule`. Nix merges its contributions when a host imports it. For example, `modules/fish.nix` sets the login shell and manages the user's Fish files together. [Dendritic pattern](https://github.com/mightyiam/dendritic) · [flake-parts](https://flake.parts/) · [import-tree](https://github.com/vic/import-tree)
+`import-tree` loads every Nix file under `modules/` into one flake-parts evaluation. Features contribute NixOS modules to deferred profiles such as `base`, `desktop`, `wsl` and `homelab`. Each profile has type `deferredModule`. Nix merges its contributions when a host imports it. For example, `modules/fish.nix` sets the login shell and manages the user's Fish files together. [Dendritic pattern](https://github.com/mightyiam/dendritic) · [flake-parts](https://flake.parts/) · [import-tree](https://github.com/vic/import-tree)
 
 | Path | Purpose |
 | --- | --- |
 | `flake.nix` | Inputs and flake-parts entry point |
 | `modules/profiles.nix` | Profile declarations |
-| `modules/hosts/{school-laptop,wsl-work}.nix` | Host composition |
+| `modules/{tailscale,backup-source,backup-receiver}.nix` | Shared private networking, Restic source and append-only laptop receiver |
+| `modules/hosts/*.nix` | Host composition |
 | `modules/account.nix` | User account and Home Manager integration |
 | `modules/{fish,git,direnv,lf,neovim}.nix` | Shared program configuration |
 | `modules/{desktop,plasma,kitty}.nix` | Desktop, Plasma settings and terminal |
@@ -61,6 +63,8 @@ nix build --no-link --no-update-lock-file .#nixosConfigurations.school-laptop.co
 sudo nixos-rebuild switch --no-update-lock-file --flake .#school-laptop
 ```
 
+The SwissAddress reader uses the existing laptop-only Db2 installation. School connection settings are encrypted in `hosts/school-laptop/swiss-address.enc.yaml`; the native service receives them at startup. Restore the reader password, forwarding identity and verified host key under `/var/lib/swiss-address-credentials/` on a replacement laptop.
+
 **Local inputs.** The optional `maas` VPN reads `/etc/nixos/wireguard/maas.conf` at runtime. Keep that file owned by root with mode `0600`. Start or stop the tunnel using `sudo systemctl start wg-quick-maas` or `sudo systemctl stop wg-quick-maas`. It stays down at boot.
 
 The school CA is a public X.509 certificate. The repository records its SHA-256 hash. Nix needs the public certificate to build the system trust bundle and the licensed Cisco installer to build Packet Tracer 9.0.1. Both source files stay outside Git. Import these two specific files on a new builder or if Nix reports a missing fixed-output input. A rotated CA requires verifying the replacement and updating its hash in the host module.
@@ -77,7 +81,7 @@ nix-store --add-fixed sha256 ~/Downloads/CiscoPacketTracer_901_Ubuntu_64bit.deb
 | `nixpkgs-school` | Official release archive `26.05.8639.c5c4a43b0e80`. Supplies the OS, kernel, Forgejo LTS and shell package-suggestion database. |
 | `home-manager-school` | Home Manager's `release-26.05` branch, with its nixpkgs input following `nixpkgs-school`. |
 | `nixpkgs-school-tools` | Codex from the laptop's previous unstable snapshot, `a349d4b3ce42`. |
-| `swiss-address` | The public SwissAddress flake at the existing revision `22da0fb91c18`, built with `nixpkgs-school`. |
+| `swiss-address` | The public SwissAddress flake at the existing revision `769b0193bc36`, built with `nixpkgs-school`. |
 | `nixpkgs` | The shared unstable input supplies the Packet Tracer 9.0.1 recipe. The laptop builds it with its 26.05 libraries and the local Cisco installer. |
 
 Make future declarative changes in this checkout. The original files under `/etc/nixos` are available for recovery. Changing the laptop's NixOS release requires an explicit change to `nixpkgs-school`.
