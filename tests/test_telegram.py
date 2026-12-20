@@ -13,7 +13,6 @@ class QueueTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
         self.addCleanup(patch.stopall)
-        patch.dict(bot.os.environ, MODEL_ENABLED="1").start()
         patch.object(bot, "STATE", root).start()
         patch.object(bot, "QUEUE", root / "queue.db").start()
         self.db = bot.database()
@@ -43,11 +42,11 @@ class QueueTest(unittest.TestCase):
             self.assertEqual(reader.execute("SELECT state FROM jobs").fetchone()[0], "queued")
         self.assertEqual(self.send(41, "/cancel 1"), "#1 cancelled.")
 
-    def test_local_commands_with_no_model_credential(self):
-        with patch.dict(bot.os.environ, MODEL_ENABLED="0"):
-            self.assertIn("API enrollment", self.send(41, "/new sample Review files"))
-            self.assertIn("/approve", self.send(41, "/diff sample"))
-            self.assertEqual(self.send(41, "/repos"), "sample")
+    def test_model_task_needs_owner_approval(self):
+        self.assertIn("/approve", self.send(41, "/new sample Review files"))
+        self.assertEqual(self.db.execute("SELECT state FROM jobs").fetchone()[0], "pending")
+        self.assertEqual(self.send(24, "/approve 1"), "Unknown job.")
+        self.assertEqual(self.send(41, "/reject 1"), "#1 rejected.")
 
     def test_immutable_parent_draft(self):
         source = bot.STATE / "workspaces/sample"

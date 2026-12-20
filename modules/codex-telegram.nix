@@ -17,11 +17,11 @@
     let
       encrypted = ../hosts/homelab/agent.enc.yaml;
       enabled = builtins.pathExists encrypted;
-      modelFile = ../hosts/homelab/model.enc.yaml;
-      modelEnabled =
-        enabled
-        && builtins.pathExists modelFile
-        && lib.any (lib.hasPrefix "codexApiKey: ENC[") (lib.splitString "\n" (builtins.readFile modelFile));
+      endpoints = {
+        chat = "chatgpt.com";
+        login = "auth.openai.com";
+      };
+      endpointUnits = lib.mapAttrs' (name: value: lib.nameValuePair "homelab-codex-${name}" value);
       tools = pkgs.buildEnv {
         name = "homelab-job-tools";
         paths = with pkgs; [
@@ -57,120 +57,136 @@
         "d /var/lib/homelab-agent/sessions 0700 homelab-agent homelab-agent -"
         "d /var/lib/homelab-agent/workspaces 0700 homelab-agent homelab-agent -"
         "d /var/lib/homelab-telegram 0700 homelab-agent homelab-agent -"
-      ]
-      ++ lib.optional modelEnabled "d /run/homelab-model 2750 nginx homelab-agent -";
+        "d /var/lib/homelab-codex 0700 homelab-agent homelab-agent -"
+      ];
       sops.secrets = lib.mkIf enabled {
         telegramToken.sopsFile = encrypted;
         telegramUsers.sopsFile = encrypted;
-        codexApiKey = lib.mkIf modelEnabled { sopsFile = modelFile; };
       };
-      sops.templates = lib.mkIf modelEnabled {
-        "homelab-model-header".owner = "nginx";
-        "homelab-model-header".content =
-          ''proxy_set_header Authorization "Bearer ${config.sops.placeholder.codexApiKey}";'';
-      };
-      # Only this local model gateway receives the API credential. Its sole listener
-      # is a Unix socket inside a directory accessible to the service account.
-      services.nginx = lib.mkIf modelEnabled {
-        enable = true;
-        # The header include is decrypted on the host. The unit runs nginx -t at start.
-        validateConfigFile = false;
-        virtualHosts."model.internal" = {
-          listen = [ { addr = "unix:/run/homelab-model/responses.sock"; } ];
-          locations."= /v1/responses".extraConfig = ''
-            limit_except POST { deny all; }
-            client_max_body_size 8m;
-            include ${config.sops.templates."homelab-model-header".path};
-            proxy_set_header Host api.openai.com;
-            proxy_set_header Connection "";
-            proxy_ssl_server_name on;
-            proxy_ssl_name api.openai.com;
-            proxy_ssl_verify on;
-            proxy_ssl_trusted_certificate ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt;
-            proxy_http_version 1.1;
-            proxy_buffering off;
-            proxy_read_timeout 300s;
-            proxy_pass https://api.openai.com;
-          '';
-          locations."/".return = "404";
-          extraConfig = "access_log off; error_log /dev/null;";
+      systemd.sockets = lib.mkIf enabled (
+        endpointUnits (
+          lib.mapAttrs (name: _: {
+            wantedBy = [ "sockets.target" ];
+            socketConfig = {
+              ListenStream = "/run/homelab-codex-${name}.sock";
+              SocketUser = "homelab-agent";
+              SocketMode = "0600";
+            };
+          }) endpoints
+        )
+      );
+      systemd.services =
+        (lib.optionalAttrs enabled (
+          endpointUnits (
+            lib.mapAttrs (_: host: {
+              description = "TLS transport to ${host} for the Codex worker";
+              serviceConfig = {
+                ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd ${host}:443";
+                DynamicUser = true;
+                PrivateTmp = true;
+                ProtectHome = true;
+                ProtectSystem = "strict";
+                NoNewPrivileges = true;
+              };
+            }) endpoints
+          )
+        ))
+        // {
+          homelab-agent = {
+            description = "Isolated Codex workspace worker";
+            wantedBy = lib.optional enabled "multi-user.target";
+            requires = lib.optionals enabled (
+              map (name: "homelab-codex-${name}.socket") (builtins.attrNames endpoints)
+            );
+            after = config.systemd.services.homelab-agent.requires;
+            preStart = ''
+              workspace=/var/lib/homelab-agent/workspaces/scratch
+              if [ ! -e "$workspace" ]; then
+                tree=$(mktemp -d "$workspace.XXXXXXXX")
+                trap 'rm -rf "$tree"' EXIT
+                git init -q -b main "$tree"
+                git -C "$tree" -c user.name=Homelab -c user.email=agent@localhost commit -q --allow-empty -m "Initialize scratch workspace"
+                mv -T "$tree" "$workspace"
+              fi
+            '';
+            unitConfig.ConditionPathExists = "/run/secrets/telegramUsers";
+            path = [ tools ];
+            environment = {
+              JOB_TOOLS = "${tools}/bin";
+              JOB_CLOSURE = "${
+                pkgs.closureInfo {
+                  rootPaths = [
+                    tools
+                    pkgs.cacert
+                  ];
+                }
+              }/store-paths";
+              JOB_CA = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+              JOB_CONNECT = "${./codex-telegram/connect.py}";
+              WORKSPACE_REGISTRY = "${../hosts/homelab/workspaces.json}";
+            };
+            serviceConfig = {
+              User = "homelab-agent";
+              Group = "homelab-agent";
+              ExecStart = "${pkgs.python3}/bin/python3 ${./codex-telegram/telegram.py} worker";
+              Restart = "on-failure";
+              ProtectHome = true;
+              ProtectSystem = "strict";
+              ReadWritePaths = [
+                "/var/lib/homelab-codex"
+                "/var/lib/homelab-agent"
+                "/var/lib/homelab-telegram"
+              ];
+              PrivateTmp = true;
+              NoNewPrivileges = true;
+              MemoryMax = "6G";
+              TasksMax = 256;
+              UMask = "0077";
+            };
+          };
+          homelab-telegram = {
+            description = "Private Telegram development queue";
+            wantedBy = lib.optional enabled "multi-user.target";
+            after = [ "network-online.target" ];
+            wants = [ "network-online.target" ];
+            unitConfig.ConditionPathExists = [
+              "/run/secrets/telegramToken"
+              "/run/secrets/telegramUsers"
+            ];
+            path = [
+              pkgs.systemd
+              tools
+            ];
+            environment = {
+              JOB_TOOLS = "${tools}/bin";
+              WORKSPACE_REGISTRY = "${../hosts/homelab/workspaces.json}";
+            };
+            serviceConfig = {
+              User = "homelab-agent";
+              Group = "homelab-agent";
+              LoadCredential = [
+                "token:/run/secrets/telegramToken"
+                "users:/run/secrets/telegramUsers"
+              ];
+              ExecStart = "${pkgs.python3}/bin/python3 ${./codex-telegram/telegram.py}";
+              Restart = "on-failure";
+              RestartSec = 10;
+              ProtectSystem = "strict";
+              ProtectHome = true;
+              PrivateTmp = true;
+              ProtectKernelTunables = true;
+              ProtectControlGroups = true;
+              NoNewPrivileges = true;
+              InaccessiblePaths = [
+                "/var/lib/homelab-codex"
+                "/var/lib/homelab-agent"
+              ];
+              ReadWritePaths = [ "/var/lib/homelab-telegram" ];
+              MemoryMax = "6G";
+              TasksMax = 256;
+              UMask = "0077";
+            };
+          };
         };
-      };
-      systemd.services.nginx = lib.mkIf modelEnabled {
-        serviceConfig.ReadWritePaths = [ "/run/homelab-model" ];
-      };
-      systemd.services.homelab-agent = {
-        description = "Isolated Codex workspace worker";
-        wantedBy = lib.optional enabled "multi-user.target";
-        after = lib.optional modelEnabled "nginx.service";
-        unitConfig.ConditionPathExists = "/run/secrets/telegramUsers";
-        path = [ tools ];
-        environment = {
-          MODEL_ENABLED = if modelEnabled then "1" else "0";
-          JOB_TOOLS = "${tools}/bin";
-          JOB_CLOSURE = "${pkgs.closureInfo { rootPaths = [ tools ]; }}/store-paths";
-          WORKSPACE_REGISTRY = "${../hosts/homelab/workspaces.json}";
-        };
-        serviceConfig = {
-          User = "homelab-agent";
-          Group = "homelab-agent";
-          ExecStart = "${pkgs.python3}/bin/python3 ${./codex-telegram/telegram.py} worker";
-          Restart = "on-failure";
-          ProtectHome = true;
-          ProtectSystem = "strict";
-          ReadWritePaths = [
-            "/var/lib/homelab-agent"
-            "/var/lib/homelab-telegram"
-          ];
-          PrivateTmp = true;
-          NoNewPrivileges = true;
-          MemoryMax = "6G";
-          TasksMax = 256;
-          UMask = "0077";
-        };
-      };
-      systemd.services.homelab-telegram = {
-        description = "Private Telegram development queue";
-        wantedBy = lib.optional enabled "multi-user.target";
-        after = [ "network-online.target" ] ++ lib.optional modelEnabled "nginx.service";
-        wants = [ "network-online.target" ];
-        unitConfig.ConditionPathExists = [
-          "/run/secrets/telegramToken"
-          "/run/secrets/telegramUsers"
-        ];
-        path = [
-          pkgs.systemd
-          tools
-        ];
-        environment = {
-          MODEL_ENABLED = if modelEnabled then "1" else "0";
-          JOB_TOOLS = "${tools}/bin";
-          WORKSPACE_REGISTRY = "${../hosts/homelab/workspaces.json}";
-        };
-        serviceConfig = {
-          User = "homelab-agent";
-          Group = "homelab-agent";
-          LoadCredential = [
-            "token:/run/secrets/telegramToken"
-            "users:/run/secrets/telegramUsers"
-          ];
-          ExecStart = "${pkgs.python3}/bin/python3 ${./codex-telegram/telegram.py}";
-          Restart = "on-failure";
-          RestartSec = 10;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          ProtectKernelTunables = true;
-          ProtectControlGroups = true;
-          NoNewPrivileges = true;
-          ReadWritePaths = [
-            "/var/lib/homelab-agent"
-            "/var/lib/homelab-telegram"
-          ];
-          MemoryMax = "6G";
-          TasksMax = 256;
-          UMask = "0077";
-        };
-      };
     };
 }

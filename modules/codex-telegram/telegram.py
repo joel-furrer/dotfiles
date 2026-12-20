@@ -65,9 +65,6 @@ def unit_status():
 def dispatch(db, owner, body, repos):
     words = body.strip().split(maxsplit=2)
     cmd, arg, detail = (words + ["", "", ""])[:3]
-    model_ready = os.environ.get("MODEL_ENABLED") == "1"
-    if cmd in ("/new", "/continue", "/pr") and not model_ready:
-        return "Model jobs need API enrollment. Interactive Codex is available over SSH."
     if cmd == "/status":
         return unit_status()
     if cmd == "/repos":
@@ -86,8 +83,6 @@ def dispatch(db, owner, body, repos):
         job = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (int(arg), owner)).fetchone()
         if job is None:
             return "Unknown job."
-        if cmd == "/approve" and job["action"] in ("new", "continue", "pr") and not model_ready:
-            return "Model jobs need API enrollment."
         if cmd == "/logs":
             return (f"#{job['id']} {job['state']}, {job['events']} events. "
                     f"Completed output: ssh joel@homelab cat /var/lib/homelab-agent/reports/{job['id']}.txt")
@@ -229,6 +224,7 @@ def job_command(job, repos):
     for path in Path(os.environ["JOB_CLOSURE"]).read_text().splitlines():
         args.extend(["--ro-bind", path, path])
     args.extend(["--dir", "/bin", "--symlink", TOOLS + "/sh", "/bin/sh",
+                 "--symlink", TOOLS + "/bash", "/bin/bash", "--setenv", "SHELL", "/bin/bash",
                  "--dir", "/usr/bin", "--symlink", TOOLS + "/env", "/usr/bin/env",
                  "--bind" if action in ("new", "continue", "test") else "--ro-bind",
                  str(workspace), "/work",
@@ -251,16 +247,34 @@ def job_command(job, repos):
         raise ValueError("Unknown action")
     session_dir = STATE / "sessions" / str(uuid.UUID(job["context"]))
     session_dir.mkdir(mode=0o700, exist_ok=True)
-    args.extend(["--bind", str(session_dir), "/home/job/.codex", "--ro-bind",
-                 "/run/homelab-model/responses.sock", "/model.sock",
-                 "--setenv", "CODEX_API_KEY", "local-gateway",
-
-                 "sh", "-ec", 'socat TCP4-LISTEN:8765,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/model.sock & exec "$@"',
-                 "worker", "codex", "-a", "never",
-                 "-c", 'model_provider="homelab"',
-                 "-c", 'model_providers.homelab={name="Homelab", base_url="http://127.0.0.1:8765/v1", wire_api="responses", supports_websockets=false}',
-                 "exec", "--json", "--ignore-rules", "--ignore-user-config",
-                 "--sandbox", "read-only" if action == "pr" else "workspace-write"])
+    project_config = workspace / ".codex"
+    if project_config.is_symlink() or (project_config.exists() and
+                                       (not project_config.is_dir() or any(project_config.iterdir()))):
+        raise ValueError("Project Codex configuration is restricted in mobile workspaces")
+    project_config.mkdir(exist_ok=True)
+    sessions = session_dir / "sessions"
+    sessions.mkdir(mode=0o700, exist_ok=True)
+    auth = "/home/job/.codex"
+    access = "read" if action == "pr" else "write"
+    policy = {":root": "read", "/work": access, auth: "deny", "/session-state": "deny",
+              "/transport": "deny"}
+    filesystem = ", ".join(f'{json.dumps(path)}={json.dumps(mode)}' for path, mode in policy.items())
+    args.extend(["--bind", "/var/lib/homelab-codex", auth, "--bind", str(session_dir), "/session-state",
+                 "--bind", str(sessions), auth + "/sessions", "--setenv", "CODEX_HOME", auth,
+                 "--setenv", "CODEX_SQLITE_HOME", "/session-state", "--setenv", "SSL_CERT_FILE", os.environ["JOB_CA"],
+                 "--ro-bind", str(project_config), "/work/.codex",
+                 "--ro-bind", os.environ["JOB_CONNECT"], "/connect.py",
+                 "--setenv", "HTTPS_PROXY", "http://127.0.0.1:8765",
+                 "--ro-bind", "/run/homelab-codex-chat.sock", "/transport/chat.sock",
+                 "--ro-bind", "/run/homelab-codex-login.sock", "/transport/login.sock",
+                 "sh", "-ec",
+                 'socat TCP4-LISTEN:8765,bind=127.0.0.1,reuseaddr,fork "EXEC:python3 /connect.py" & '
+                 'exec "$@"', "worker", "codex", "-a", "never",
+                 "-c", 'default_permissions="job"', "-c", "permissions.job.filesystem={" + filesystem + "}",
+                 "-c", "permissions.job.network.enabled=false", "-c", 'shell_environment_policy.inherit="none"',
+                 "-c", f'shell_environment_policy.set={{PATH="{TOOLS}",HOME="/home/job",SHELL="/bin/bash"}}',
+                 "-c", 'projects."/work".trust_level="untrusted"', "-c", 'web_search="disabled"',
+                 "exec", "--json", "--ignore-rules", "--ignore-user-config"])
     if action == "continue":
         args += ["resume", str(uuid.UUID(job["session"]))]
     return args + ["-"]
