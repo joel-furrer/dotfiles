@@ -6,6 +6,9 @@
       ../../hosts/school-laptop/swiss-address.nix
       inputs.home-manager-school.nixosModules.home-manager
       inputs.sops-nix.nixosModules.sops
+      config.profiles.tailnet
+      config.profiles.backupReceiver
+      ../../hosts/school-laptop/backup.nix
       config.profiles.base
       config.profiles.desktop
       ../../hosts/school-laptop/hardware-configuration.nix
