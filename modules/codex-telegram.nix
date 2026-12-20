@@ -17,6 +17,11 @@
     let
       encrypted = ../hosts/homelab/agent.enc.yaml;
       enabled = builtins.pathExists encrypted;
+      modelFile = ../hosts/homelab/model.enc.yaml;
+      modelEnabled =
+        enabled
+        && builtins.pathExists modelFile
+        && lib.any (lib.hasPrefix "codexApiKey: ENC[") (lib.splitString "\n" (builtins.readFile modelFile));
       tools = pkgs.buildEnv {
         name = "homelab-job-tools";
         paths = with pkgs; [
@@ -53,20 +58,20 @@
         "d /var/lib/homelab-agent/workspaces 0700 homelab-agent homelab-agent -"
         "d /var/lib/homelab-telegram 0700 homelab-agent homelab-agent -"
       ]
-      ++ lib.optional enabled "d /run/homelab-model 2750 nginx homelab-agent -";
+      ++ lib.optional modelEnabled "d /run/homelab-model 2750 nginx homelab-agent -";
       sops.secrets = lib.mkIf enabled {
         telegramToken.sopsFile = encrypted;
         telegramUsers.sopsFile = encrypted;
-        codexApiKey.sopsFile = encrypted;
+        codexApiKey = lib.mkIf modelEnabled { sopsFile = modelFile; };
       };
-      sops.templates = lib.mkIf enabled {
+      sops.templates = lib.mkIf modelEnabled {
         "homelab-model-header".owner = "nginx";
         "homelab-model-header".content =
           ''proxy_set_header Authorization "Bearer ${config.sops.placeholder.codexApiKey}";'';
       };
       # Only this local model gateway receives the API credential. Its sole listener
       # is a Unix socket inside a directory accessible to the service account.
-      services.nginx = lib.mkIf enabled {
+      services.nginx = lib.mkIf modelEnabled {
         enable = true;
         # The header include is decrypted on the host. The unit runs nginx -t at start.
         validateConfigFile = false;
@@ -91,16 +96,17 @@
           extraConfig = "access_log off; error_log /dev/null;";
         };
       };
-      systemd.services.nginx = lib.mkIf enabled {
+      systemd.services.nginx = lib.mkIf modelEnabled {
         serviceConfig.ReadWritePaths = [ "/run/homelab-model" ];
       };
       systemd.services.homelab-agent = {
         description = "Isolated Codex workspace worker";
         wantedBy = lib.optional enabled "multi-user.target";
-        after = [ "nginx.service" ];
-        unitConfig.ConditionPathExists = "/run/secrets/codexApiKey";
+        after = lib.optional modelEnabled "nginx.service";
+        unitConfig.ConditionPathExists = "/run/secrets/telegramUsers";
         path = [ tools ];
         environment = {
+          MODEL_ENABLED = if modelEnabled then "1" else "0";
           JOB_TOOLS = "${tools}/bin";
           JOB_CLOSURE = "${pkgs.closureInfo { rootPaths = [ tools ]; }}/store-paths";
           WORKSPACE_REGISTRY = "${../hosts/homelab/workspaces.json}";
@@ -126,10 +132,7 @@
       systemd.services.homelab-telegram = {
         description = "Private Telegram development queue";
         wantedBy = lib.optional enabled "multi-user.target";
-        after = [
-          "network-online.target"
-          "nginx.service"
-        ];
+        after = [ "network-online.target" ] ++ lib.optional modelEnabled "nginx.service";
         wants = [ "network-online.target" ];
         unitConfig.ConditionPathExists = [
           "/run/secrets/telegramToken"
@@ -140,6 +143,7 @@
           tools
         ];
         environment = {
+          MODEL_ENABLED = if modelEnabled then "1" else "0";
           JOB_TOOLS = "${tools}/bin";
           WORKSPACE_REGISTRY = "${../hosts/homelab/workspaces.json}";
         };

@@ -31,29 +31,35 @@
             };
           };
         }
-        (lib.mkIf (builtins.pathExists heartbeat) {
-          sops.secrets.heartbeatURL.sopsFile = heartbeat;
-          systemd.timers.homelab-heartbeat = {
-            wantedBy = [ "timers.target" ];
-            timerConfig = {
-              OnBootSec = "2min";
-              OnUnitActiveSec = "5min";
+        (lib.mkIf
+          (
+            builtins.pathExists heartbeat
+            && lib.any (lib.hasPrefix "heartbeatURL: ENC[") (lib.splitString "\n" (builtins.readFile heartbeat))
+          )
+          {
+            sops.secrets.heartbeatURL.sopsFile = heartbeat;
+            systemd.timers.homelab-heartbeat = {
+              wantedBy = [ "timers.target" ];
+              timerConfig = {
+                OnBootSec = "2min";
+                OnUnitActiveSec = "5min";
+              };
             };
-          };
-          systemd.services.homelab-heartbeat = {
-            path = [ pkgs.systemd ];
-            serviceConfig = {
-              Type = "oneshot";
-              DynamicUser = true;
-              LoadCredential = "url:${config.sops.secrets.heartbeatURL.path}";
-              ProtectSystem = "strict";
-              ProtectHome = true;
-              ExecStart =
-                "${pkgs.python3}/bin/python3 ${./monitoring/heartbeat.py} sshd tailscaled forgejo homelab-dashboard"
-                + lib.optionalString (builtins.pathExists ../hosts/homelab/agent.enc.yaml) " homelab-agent homelab-telegram";
+            systemd.services.homelab-heartbeat = {
+              path = [ pkgs.systemd ];
+              serviceConfig = {
+                Type = "oneshot";
+                DynamicUser = true;
+                LoadCredential = "url:${config.sops.secrets.heartbeatURL.path}";
+                ProtectSystem = "strict";
+                ProtectHome = true;
+                ExecStart =
+                  "${pkgs.python3}/bin/python3 ${./monitoring/heartbeat.py} sshd tailscaled forgejo homelab-dashboard"
+                  + lib.optionalString (builtins.pathExists ../hosts/homelab/agent.enc.yaml) " homelab-agent homelab-telegram";
+              };
             };
-          };
-        })
+          }
+        )
       ];
     };
 }

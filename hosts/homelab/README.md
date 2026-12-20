@@ -62,7 +62,7 @@ Add your public Git key in Forgejo account settings. Clone with `git clone ssh:/
 
 ## Mobile jobs and alerts
 
-From the checkout, enter `nix develop .#homelab` and set `export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/homelab.txt"` in Bash. Keep an offline recovery copy of that identity. SOPS encrypts each service file to its host and the recovery recipient. Edit using `sops edit hosts/homelab/agent.enc.yaml` and track only ciphertext. Set the scalars `telegramToken` (from BotFather), `telegramUsers` (a string containing a JSON array of authorized numeric IDs), and `codexApiKey` (a separately billed API credential). ChatGPT device login covers interactive SSH use. [Codex non-interactive execution](https://developers.openai.com/codex/noninteractive/)
+From the checkout, enter `nix develop .#homelab` and set `export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/homelab.txt"` in Bash. Keep an offline recovery copy of that identity. SOPS encrypts each service file to its host and the recovery recipient. Edit using `sops edit hosts/homelab/agent.enc.yaml` and track only ciphertext. Set `telegramToken` (from BotFather) and `telegramUsers` (a string containing a JSON array of authorized numeric IDs). Status, diff, branch and test commands work with this enrollment. For model jobs, use `sops edit hosts/homelab/model.enc.yaml` to set `codexApiKey` to a separately billed API credential. ChatGPT device login covers interactive SSH use. [Codex non-interactive execution](https://developers.openai.com/codex/noninteractive/)
 
 Authorize a secret-free working copy in `hosts/homelab/workspaces.json`, for example `{"example":{"test":["python3","-m","unittest","discover"]}}`. Import the reviewed tracked files without repository credentials on the server:
 

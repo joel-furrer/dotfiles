@@ -65,6 +65,9 @@ def unit_status():
 def dispatch(db, owner, body, repos):
     words = body.strip().split(maxsplit=2)
     cmd, arg, detail = (words + ["", "", ""])[:3]
+    model_ready = os.environ.get("MODEL_ENABLED") == "1"
+    if cmd in ("/new", "/continue", "/pr") and not model_ready:
+        return "Model jobs need API enrollment. Interactive Codex is available over SSH."
     if cmd == "/status":
         return unit_status()
     if cmd == "/repos":
@@ -83,6 +86,8 @@ def dispatch(db, owner, body, repos):
         job = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (int(arg), owner)).fetchone()
         if job is None:
             return "Unknown job."
+        if cmd == "/approve" and job["action"] in ("new", "continue", "pr") and not model_ready:
+            return "Model jobs need API enrollment."
         if cmd == "/logs":
             return (f"#{job['id']} {job['state']}, {job['events']} events. "
                     f"Completed output: ssh joel@homelab cat /var/lib/homelab-agent/reports/{job['id']}.txt")
