@@ -23,6 +23,7 @@ STATES = {
     "interrupted": "unterbrochen",
     "expired": "abgelaufen",
     "cancelled": "abgebrochen",
+    "cancelling": "wird abgebrochen",
     "blocked": "Ausgabe blockiert · Sicherheitsfilter",
     "command": "Befehl",
     "edit": "Dateiänderung",
@@ -31,6 +32,43 @@ STATES = {
     "login": "ChatGPT-Anmeldung prüfen",
     "denied": "Zugriff verweigert",
 }
+
+
+REASONS = {
+    "runtime": ("Die isolierte Codex-Umgebung konnte nicht starten.", "The Codex sandbox could not start."),
+    "initialize": ("Der App Server konnte nicht starten.", "App Server initialization failed."),
+    "login": ("ChatGPT-Anmeldung auf dem Server prüfen.", "Check the server's ChatGPT login."),
+    "thread": ("Codex konnte die Sitzung nicht öffnen.", "Codex could not open the thread."),
+    "turn": ("Codex konnte die Antwort nicht abschliessen.", "Codex could not complete the turn."),
+    "network": ("Verbindung zu Codex unterbrochen.", "Connection to Codex lost."),
+    "quota": ("Nutzungslimit erreicht. Später erneut versuchen.", "Usage limit reached. Try later."),
+    "private": ("Rückfrage erfordert eine private Prüfung.", "Question requires private review."),
+    "timeout": ("Zeit für Aufgabe oder Freigabe abgelaufen.", "Task or decision timed out."),
+    "source": ("Projektimport oder Sicherheitsprüfung fehlgeschlagen.", "Import or security check failed."),
+    "protocol": ("Verarbeitung der Anfrage fehlgeschlagen.", "Request processing failed."),
+    "git": ("Git konnte die Aktion nicht abschliessen.", "Git could not complete the action."),
+    "tests": ("Der Testbefehl ist fehlgeschlagen.", "The test command failed."),
+    "interrupted": (
+        "Dienst wurde neu gestartet. Änderungen vor dem Neustart prüfen.",
+        "Worker restarted. Review partial changes before retrying.",
+    ),
+    "expired": ("Auftrag oder Freigabe abgelaufen.", "Task or approval expired."),
+}
+
+
+def failure(chat, task):
+    reason = task["state"] if task["state"] != "failed" else task["phase"]
+    return chat.tr(*REASONS.get(reason, REASONS["runtime"]))
+
+
+def recovery(chat, task):
+    number = task["id"]
+    return [
+        [
+            (chat.tr("Fehlerdetails", "Details"), f"/details {number}"),
+            (chat.tr("Erneut versuchen", "Retry"), f"/retry {number}"),
+        ]
+    ]
 
 
 def authorized(message, users, sender=None):
@@ -227,10 +265,29 @@ class Chat:
         sid = self.sid
         project = self.repos[self.room["repo"]]
         level = project["privacy"]
-        active = one(db, "SELECT * FROM tasks WHERE room=? AND state IN ('pending','queued','running')", sid)
+        active = one(
+            db,
+            "SELECT * FROM tasks WHERE room=? AND state IN ('pending','queued','running','cancelling')",
+            sid,
+        )
+        if cmd == "/details":
+            selected = one(db, "SELECT * FROM tasks WHERE id=? AND room=?", arg, sid)
+            if not selected or selected["state"] not in ("failed", "expired", "interrupted"):
+                return self.card(self.invalid)
+            reason = failure(self, selected)
+            detail = tr(
+                "Keine automatische Wiederholung. Vor dem Neustart Änderungen prüfen.",
+                "No automatic retry. Review any partial changes first.",
+            )
+            return self.card(
+                f"#{arg} · {selected['action']} · {self.room['repo']}\n{reason}\n{detail}",
+                [[(tr("Erneut versuchen", "Retry"), f"/retry {arg}")]],
+            )
         if cmd == "/tasks" or cmd == "/jobs":
             rows = db.execute("SELECT * FROM tasks WHERE room=? ORDER BY id DESC LIMIT 12", (sid,)).fetchall()
             buttons = [[(tr("Abbrechen", "Cancel"), f"/cancel {active['id']}")]] if active else []
+            if rows and rows[0]["state"] in ("failed", "interrupted", "expired"):
+                buttons = recovery(self, rows[0])
             if active and active["state"] == "pending":
                 return self.confirm(active)
             if active:
@@ -243,7 +300,10 @@ class Chat:
                 buttons,
             )
         if cmd == "/cancel" and active and (not arg or str(active["id"]) == arg):
-            db.execute("UPDATE tasks SET state='cancelled',notified='cancelled' WHERE id=?", (active["id"],))
+            db.execute(
+                "UPDATE tasks SET state=CASE WHEN state IN ('running','cancelling') THEN 'cancelling' ELSE 'cancelled' END,notified='cancelled' WHERE id=?",
+                (active["id"],),
+            )
             return self.menu(tr("Abgebrochen", "Cancelled"))
         if cmd == "!approve" and active and active["state"] == "pending":
             changed = db.execute(
@@ -304,7 +364,11 @@ class Chat:
             return self.card(tr("Archiviert. /sessions", "Archived. /sessions"))
         if cmd == "/retry":
             task = one(db, "SELECT * FROM tasks WHERE room=? ORDER BY id DESC LIMIT 1", sid)
-            if not task or task["state"] not in ("failed", "interrupted", "cancelled", "expired"):
+            if (
+                not task
+                or (arg and arg != str(task["id"]))
+                or task["state"] not in ("failed", "interrupted", "cancelled", "expired")
+            ):
                 return self.card(self.invalid)
             action, prompt = task["action"], task["prompt"]
         elif cmd == "/pr":
@@ -422,7 +486,7 @@ def deliver(chat, card, api):
 
 def updates(db, repos, allowed, api):
     tasks = db.execute("""SELECT t.*,r.owner,r.topic,r.repo,r.active FROM tasks t JOIN rooms r ON r.id=t.room
-        WHERE r.removed=0 AND t.state NOT IN ('pending','queued') AND
+        WHERE r.removed=0 AND t.state NOT IN ('pending','queued','cancelling') AND
         (t.notified!=t.state OR t.state='running' AND
          (t.last_sent<unixepoch()-45 OR EXISTS(SELECT 1 FROM requests WHERE task=t.id AND message IS NULL AND answer IS NULL)))
         ORDER BY t.id""").fetchall()
@@ -467,14 +531,18 @@ def updates(db, repos, allowed, api):
                         "UPDATE tasks SET notified='running',last_sent=unixepoch() WHERE id=?", (number,)
                     )
                 continue
-        if state == "running" or task["phase"] == "login":
+        if state in ("failed", "interrupted", "expired"):
+            title += "\n" + failure(chat, task)
+        if state == "running":
             title += " · " + chat.label(task["phase"] or "work")
         rows = []
         if not task["active"]:
             rows = [[(tr("Öffnen", "Open"), f"/use {task['room']}")]]
         elif state == "running":
             rows = [[(tr("Abbrechen", "Cancel"), f"/cancel {number}")]]
-        elif state in ("done", "failed") and task["action"] == "ask":
+        elif state in ("failed", "interrupted", "expired"):
+            rows = recovery(chat, task)
+        elif state == "done" and task["action"] == "ask":
             rows = [[("Diff", "/diff"), ("Test", "/test"), ("Git", "/git")]]
         if task["result"]:
             if task["action"] == "export" and level == "full":
@@ -494,7 +562,29 @@ def updates(db, repos, allowed, api):
                     )
         with db:
             card = chat.card(title, rows, task["action"] != "ask" and store.visible(level, task))
-        deliver(chat, card, api)
+        previous = one(db, "SELECT * FROM progress WHERE task=?", number)
+        if state == "running" and previous:
+            if previous["phase"] != title:
+                try:
+                    api(
+                        "editMessageText",
+                        chat_id=owner,
+                        message_id=previous["message"],
+                        text=title,
+                        reply_markup={"inline_keyboard": card["keyboard"]},
+                    )
+                except urllib.error.HTTPError as error:
+                    if error.code != 400:
+                        raise
+                with db:
+                    db.execute("UPDATE progress SET phase=? WHERE task=?", (title, number))
+        else:
+            mid = deliver(chat, card, api)
+            with db:
+                if state == "running":
+                    db.execute("INSERT OR REPLACE INTO progress VALUES(?,?,?)", (number, mid, title))
+                else:
+                    db.execute("DELETE FROM progress WHERE task=?", (number,))
         with db:
             db.execute("UPDATE tasks SET notified=?,last_sent=unixepoch() WHERE id=?", (state, number))
 
@@ -505,7 +595,7 @@ def transport():
     last = {}
 
     def api(method, **payload):
-        if method == "sendMessage":
+        if method in ("sendMessage", "editMessageText"):
             chat = payload["chat_id"]
             time.sleep(max(0, last.get(chat, 0) + 1.1 - time.monotonic()))
             last[chat] = time.monotonic()

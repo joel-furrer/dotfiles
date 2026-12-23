@@ -163,7 +163,7 @@ class Conversation(unittest.TestCase):
         room = bot.Chat(self.db, self.repos, 11, 0).room
         rpc = runtime.Protocol(self.db, room, self.task(), "full", written.append)
         rpc.receive({"id": 1, "result": {}})
-        with self.assertRaises(PermissionError):
+        with self.assertRaisesRegex(runtime.Failure, "login"):
             rpc.receive({"id": 2, "result": {"account": {"type": "apiKey"}}})
         rpc.receive({"id": 2, "result": {"account": {"type": "chatgpt"}}})
         self.assertEqual(written[-1]["method"], "thread/start")
@@ -193,6 +193,38 @@ class Conversation(unittest.TestCase):
         )
         rpc.receive({"id": 2, "result": {"account": {"type": "chatgpt"}}})
         self.assertEqual(written[-1]["method"], "thread/resume")
+
+    def test_failure_actions_and_bound_retry(self):
+        self.update("/new scratch hello")
+        with self.db:
+            self.db.execute("UPDATE tasks SET state='failed',phase='runtime'")
+        bot.updates(self.db, self.repos, {11}, self.api)
+        msg = self.sent[-1]
+        self.assertIn("Codex-Umgebung", msg["text"])
+        keys = msg["reply_markup"]["inline_keyboard"][0]
+        self.assertEqual([k["text"] for k in keys], ["Fehlerdetails", "Erneut versuchen"])
+        card = self.update(keys[0]["callback_data"], button=True)
+        self.assertIn("Keine automatische", card["text"])
+        self.update(keys[1]["callback_data"], button=True)
+        self.assertEqual(self.task()["state"], "pending")
+        self.update("/cancel")
+        self.update(self.first(card), button=True)
+        self.assertEqual(self.task()["state"], "cancelled")
+
+    def test_progress_edits_and_no_duplicate_delivery(self):
+        self.update("/new scratch hello")
+        with self.db:
+            self.db.execute("UPDATE tasks SET state='running'")
+        bot.updates(self.db, self.repos, {11}, self.api)
+        with self.db:
+            self.db.execute("UPDATE tasks SET last_sent=0,phase='edit'")
+        bot.updates(self.db, self.repos, {11}, self.api)
+        self.assertEqual(self.sent[-1]["message_id"], 1)
+        self.assertIn("Dateiänderung", self.sent[-1]["text"])
+        with self.db:
+            self.db.execute("UPDATE tasks SET last_sent=0")
+        bot.updates(self.db, self.repos, {11}, self.api)
+        self.assertEqual(len(self.sent), 2)
 
     def test_policy_defaults(self):
         path = self.root / "policy"

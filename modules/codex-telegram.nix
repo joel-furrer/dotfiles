@@ -150,7 +150,8 @@
               LoadCredential = "users:/run/secrets/telegramUsers";
               RestartSec = 5;
               KillMode = "control-group";
-              ProtectKernelTunables = true;
+              # Masking /proc/sys prevents unprivileged Bubblewrap from mounting its private procfs.
+              ExecStartPre = "${tools}/bin/bwrap --unshare-all --die-with-parent --clearenv --ro-bind /nix/store /nix/store --proc /proc --dev /dev ${tools}/bin/true";
               ProtectControlGroups = true;
               ExecStart = "${pkgs.python3}/bin/python3 -B ${./codex-telegram}/runtime.py";
               Restart = "on-failure";

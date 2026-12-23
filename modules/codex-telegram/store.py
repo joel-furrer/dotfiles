@@ -8,7 +8,6 @@ from pathlib import Path
 
 ROOT = Path("/var/lib/homelab-agent")
 QUEUE = Path("/var/lib/homelab-telegram/queue.sqlite")
-ACTIVE = ("pending", "queued", "running")
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 SENSITIVE = re.compile(
     r"-----BEGIN [^-\n]*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|tskey-|xox[baprs]-)[\w-]{8,}|"
@@ -21,7 +20,7 @@ SENSITIVE = re.compile(
 EXCLUDE = re.compile(
     r"(?i)^(?:\.git|\.codex|\.ssh|\.aws|\.gnupg|\.config|\.env.*|\.netrc|\.npmrc|"
     r"\.sops.*|secrets?|credentials?.*|auth\.json|id_.*|.*\.(?:enc\..*|key|pem|p12|pfx|pub|sqlite|db)|"
-    r"fish_variables|__pycache__|\.venv|node_modules|result)$"
+    r"\.agents|\.github|fish_variables|__pycache__|\.venv|node_modules|result)$"
 )
 
 
@@ -75,7 +74,9 @@ def database(path=QUEUE):
         CREATE TABLE IF NOT EXISTS buttons (
             nonce TEXT PRIMARY KEY, owner INTEGER, topic INTEGER, room INTEGER,
             cmd TEXT, expires INTEGER);
-        PRAGMA user_version=1;
+        CREATE TABLE IF NOT EXISTS progress (
+            task INTEGER PRIMARY KEY REFERENCES tasks, message INTEGER, phase TEXT);
+        PRAGMA user_version=2;
         COMMIT;
     """)
     return db

@@ -7,12 +7,17 @@ import secrets
 import selectors
 import signal
 import subprocess
+import threading
 import time
 import uuid
 
 import sandbox
 import store
 from store import one
+
+
+class Failure(RuntimeError):
+    """A fixed, non-sensitive reason suitable for logs and the user interface."""
 
 
 class Protocol:
@@ -43,7 +48,7 @@ class Protocol:
         elif number == 2:
             if (result.get("account") or {}).get("type") != "chatgpt":
                 self.phase("login")
-                raise PermissionError("ChatGPT login required")
+                raise Failure("login")
             params = {
                 "cwd": "/work",
                 "approvalPolicy": "on-request",
@@ -71,6 +76,7 @@ class Protocol:
             )
         elif number == 4:
             self.turn = result["turn"]["id"]
+            print(f"Task {self.task['id']} started a ChatGPT turn", flush=True)
 
     def request(self, number, method, params):
         if not self.turn or params.get("threadId") != self.thread or params.get("turnId") != self.turn:
@@ -79,7 +85,7 @@ class Protocol:
         if method == "item/tool/requestUserInput":
             for q in params["questions"]:
                 if q.get("isSecret"):
-                    raise ValueError("Secret input refused")
+                    raise Failure("private")
                 options = q.get("options") or []
                 text = q["question"] + "".join(
                     "\n" + opt["label"] + " — " + opt["description"] for opt in options
@@ -116,7 +122,7 @@ class Protocol:
             or self.level != "full"
             or any(len(text) > 1500 or not store.safe(text) for _, text, _ in questions)
         ):
-            raise ValueError("Private review required")
+            raise Failure("private")
         pending = {}
         with self.db:
             for key, text, opts in questions:
@@ -127,6 +133,7 @@ class Protocol:
                     (nonce, self.task["id"], "patch" if key is None else "input", text, json.dumps(opts)),
                 )
         self.waiting[number] = pending
+        print(f"Task {self.task['id']} waiting for operator input", flush=True)
 
     def clear(self, number):
         with self.db:
@@ -149,11 +156,14 @@ class Protocol:
                 )
                 self.clear(number)
                 self.respond(number, result)
+                print(f"Task {self.task['id']} received operator input", flush=True)
 
     def receive(self, event):
         method, params = event.get("method"), event.get("params", {})
         if "error" in event:
-            raise RuntimeError("Codex request failed")
+            raise Failure(
+                {1: "initialize", 2: "login", 3: "thread", 4: "turn"}.get(event.get("id"), "protocol")
+            )
         if "id" in event:
             if method:
                 self.request(event["id"], method, params)
@@ -165,7 +175,19 @@ class Protocol:
         if method == "serverRequest/resolved":
             self.clear(params["requestId"])
         elif method == "turn/completed" and self.turn and params["turn"]["id"] == self.turn:
-            self.status = 0 if params["turn"]["status"] == "completed" else 1
+            if params["turn"]["status"] != "completed":
+                info = (params["turn"].get("error") or {}).get("codexErrorInfo")
+                code = next(iter(info), "") if isinstance(info, dict) else info
+                raise Failure(
+                    {
+                        "unauthorized": "login",
+                        "usageLimitExceeded": "quota",
+                        "httpConnectionFailed": "network",
+                        "responseStreamConnectionFailed": "network",
+                        "sandboxError": "runtime",
+                    }.get(code, "turn")
+                )
+            self.status = 0
         elif self.turn and params.get("turnId") == self.turn:
             item = params.get("item", {})
             if method == "item/started":
@@ -225,7 +247,7 @@ def execute(db, room, task, project):
                 chunk = os.read(proc.stdout.fileno(), 65536)
                 if not chunk:
                     if rpc:
-                        raise RuntimeError("Unexpected App Server exit")
+                        raise Failure("runtime")
                     return proc.wait(timeout=5), buf.decode(errors="replace")
                 buf.extend(chunk)
                 if len(buf) > (8_388_608 if rpc else 262144):
@@ -248,31 +270,46 @@ def execute(db, room, task, project):
 def recover(db):
     with db:
         db.execute("UPDATE tasks SET state='interrupted' WHERE state='running'")
+        db.execute("UPDATE tasks SET state='cancelled' WHERE state='cancelling'")
         db.execute("DELETE FROM requests")
 
 
 def worker():
+    with contextlib.closing(store.database()) as db:
+        recover(db)
+    # Keep authentication refresh serialized. Local checks in other rooms may run in parallel.
+    local = threading.Thread(target=queue_loop, args=(False,), daemon=True)
+    local.start()
+    queue_loop(True, local)
+
+
+def queue_loop(model, peer=None):
     db, repos, allowed = store.database(), store.registry(), store.users()
-    recover(db)
     while True:
+        if peer and not peer.is_alive():
+            raise RuntimeError("Local queue stopped")
         with db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
                 "UPDATE tasks SET state='expired' WHERE state IN ('pending','queued') AND created<unixepoch()-900"
             )
-            task = one(db, "SELECT * FROM tasks WHERE state='queued' ORDER BY id LIMIT 1")
+            task = one(
+                db, "SELECT * FROM tasks WHERE state='queued' AND (action='ask')=? ORDER BY id LIMIT 1", model
+            )
             if task:
                 db.execute("UPDATE tasks SET state='running' WHERE id=?", (task["id"],))
         if not task:
             time.sleep(0.5)
             continue
-        state, text = "failed", ""
+        state, text, reason = "failed", "", ""
         try:
             room = one(db, "SELECT * FROM rooms WHERE id=? AND removed=0", task["room"])
             if not room or room["owner"] not in allowed or room["repo"] not in repos:
                 raise PermissionError("Access revoked")
             status, output = execute(db, room, task, repos[room["repo"]])
             state = "done" if status == 0 else "failed"
+            if status:
+                reason = "tests" if task["action"] == "test" else "git"
             if output and (
                 not store.safe(output)
                 or subprocess.run(
@@ -294,11 +331,21 @@ def worker():
                 text = output if len(output) <= 24000 else output[:24000] + f"\n… SSH · task-{task['id']}.txt"
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             state = "failed"
-            print(f"Task {task['id']} stopped: {type(error).__name__}", flush=True)
+            if isinstance(error, Failure):
+                reason = str(error)
+            elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+                reason = "timeout"
+            elif isinstance(error, subprocess.CalledProcessError):
+                reason = "source"
+            else:
+                reason = "protocol"
+            print(f"Task {task['id']} stopped in {reason} ({type(error).__name__})", flush=True)
         with db:
+            db.execute("UPDATE tasks SET state='cancelled' WHERE id=? AND state='cancelling'", (task["id"],))
             db.execute("DELETE FROM requests WHERE task=?", (task["id"],))
             db.execute(
-                "UPDATE tasks SET state=?,result=? WHERE id=? AND state='running'", (state, text, task["id"])
+                "UPDATE tasks SET state=?,result=?,phase=? WHERE id=? AND state='running'",
+                (state, text, reason, task["id"]),
             )
         print(f"Task {task['id']} finished: {state}", flush=True)
 
