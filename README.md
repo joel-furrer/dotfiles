@@ -1,4 +1,5 @@
 # NixOS dotfiles
+See [Homelab operations](hosts/homelab/README.md).
 
 | Flake output | System | Profile |
 | --- | --- | --- |
