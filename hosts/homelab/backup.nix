@@ -51,7 +51,10 @@
       "/etc/machine-id"
       "/var/lib/homelab-bootstrap"
     ];
-    prepare = builtins.readFile ./backup-prepare.sh;
+    prepare = ''
+      agentFilter=${./agent-backup.filter}
+    ''
+    + builtins.readFile ./backup-prepare.sh;
     cleanup = ''
       restart=/run/restic-backups-homelab/restart-units
       if test -f "$restart"; then
