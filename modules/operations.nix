@@ -96,7 +96,10 @@
       ++ lib.optional publish "d /var/lib/homelab-import 2750 homelab-github homelab-import -";
       systemd.sockets.homelab-admin = socket "admin";
       systemd.services."homelab-admin@" = {
-        path = [ pkgs.systemd ];
+        path = [
+          pkgs.systemd
+          pkgs.tailscale
+        ];
         environment = {
           UNIT_POLICY = "${policy}";
           PYTHONPATH = "${./monitoring}";
@@ -131,6 +134,8 @@
           pkgs.gitleaks
         ];
         environment = {
+          # Leave room for Go runtime threads under the publisher task limit.
+          GOMAXPROCS = "4";
           WORKSPACE_REGISTRY = "${pkgs.writeText "publication-policy.json" (
             builtins.toJSON (import ../hosts/homelab/workspaces.nix { source = null; })
           )}";

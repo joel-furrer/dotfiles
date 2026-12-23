@@ -69,6 +69,11 @@
           postStart = "touch /var/lib/restic-status/${name}-ok";
           serviceConfig = {
             ExecCondition = pkgs.writeShellScript "backup-due" ''
+              # An operator can request one early run without resetting the last success.
+              if test -f /run/${unit}.requested; then
+                ${pkgs.coreutils}/bin/unlink /run/${unit}.requested
+                exit $?
+              fi
               last=$(${pkgs.coreutils}/bin/stat -c %Y /var/lib/restic-status/${name}-ok 2>/dev/null || echo 0)
               test "$(( $(${pkgs.coreutils}/bin/date +%s) - last ))" -ge 86400
             '';

@@ -11,6 +11,7 @@
         }
         ''
           cp ${./codex-telegram}/*.py .
+          cp ${./monitoring/dashboard.py} dashboard.py
           cp ${../tests/test_telegram.py} test_telegram.py
           ${pkgs.python3}/bin/python3 -B test_telegram.py
           touch "$out"
@@ -61,6 +62,19 @@
     in
     {
       environment.systemPackages = [
+        (pkgs.writeShellApplication {
+          name = "homelab-recover-queue";
+          runtimeInputs = [ pkgs.systemd ];
+          text = ''
+            for unit in homelab-telegram homelab-agent; do
+              test "$(systemctl show --property=ActiveState --value "$unit.service")" = inactive || {
+                echo "Stop both services before recovering the queue" >&2
+                exit 1
+              }
+            done
+            exec ${pkgs.python3}/bin/python3 -B ${./codex-telegram/store.py}
+          '';
+        })
         (pkgs.writeShellApplication {
           name = "homelab-publish";
           runtimeInputs = [

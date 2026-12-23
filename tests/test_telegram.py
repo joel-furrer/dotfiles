@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/codex-telegram"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/monitoring"))
+import admin
 import github
 import operations
 import runtime
@@ -111,6 +113,24 @@ class Conversation(unittest.TestCase):
         self.assertEqual(self.task()["state"], "interrupted")
         self.update("/retry")
         self.assertEqual(self.task()["state"], "pending")
+
+    def test_offline_recovery(self):
+        self.update("/new scratch")
+        key = self.first(self.update("Example"))
+        with self.db:
+            self.db.execute("INSERT INTO requests(nonce,task) VALUES('unused',1)")
+            self.db.execute("INSERT INTO progress(task) VALUES(1)")
+        store.invalidate_restored_queue(self.db)
+        cutoff = self.db.execute("SELECT cutoff FROM recovery").fetchone()[0]
+        self.assertEqual(self.task()["state"], "interrupted")
+        self.assertEqual(self.task()["notified"], "interrupted")
+        for table in ("requests", "buttons", "progress"):
+            self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+        self.assertIsNone(self.update("/test", date=cutoff))
+        self.assertNotIn("operation", self.update(key, button=True, date=cutoff + 1))
+        self.assertEqual(self.task()["state"], "interrupted")
+        self.update("/test", date=cutoff + 1)
+        self.assertEqual(self.task()["state"], "queued")
 
     def test_privacy_delivery(self):
         for level in ("restricted", "status-only", "full"):
@@ -232,6 +252,7 @@ class Conversation(unittest.TestCase):
         chat = bot.Chat(self.db, self.repos, 11, 0)
         card = chat.card("**Blau** und `<file>`\n```python\nprint('<&>')\n```\n<a>unsafe</a>", markdown=True)
         bot.deliver(chat, card, self.api)
+        self.assertEqual(len(self.sent), 1)
         html = "".join(msg["text"] for msg in self.sent)
         self.assertIn("<b>Blau</b>", html)
         self.assertIn("<code>&lt;file&gt;</code>", html)
@@ -261,6 +282,9 @@ class Conversation(unittest.TestCase):
         self.assertNotIn("operation", self.update("!restart homelab-agent"))
         self.assertNotIn("operation", self.update("/logs sshd"))
         self.update("/new scratch hello")
+        confirm = self.update("/restart homelab-agent")
+        self.update(confirm["keyboard"][0][1]["callback_data"], button=True)
+        self.assertNotIn("operation", self.update(self.first(confirm), button=True))
         key = self.first(self.update("/restart homelab-agent"))
         self.assertNotIn("operation", self.update(key, owner=22, button=True))
         with self.db:
@@ -275,6 +299,16 @@ class Conversation(unittest.TestCase):
             ("admin", {"action": "restart", "unit": "homelab-agent"}),
         )
         self.assertNotIn("operation", self.update(key, button=True))
+
+    @patch.object(admin, "policy", return_value={"homelab-agent": ["status"]})
+    def test_service_summary(self, _policy):
+        status = "SubState=running\nActiveState=active\nResult=success\nNRestarts=0\n"
+        self.assertFalse(store.safe(status))
+        with patch.object(admin, "command", return_value=status + "Environment=private\n"):
+            result = admin.handle({"owner": 11, "action": "status", "unit": "homelab-agent"})
+        self.assertTrue(result["running"])
+        self.assertTrue(store.safe(result["text"]))
+        self.assertNotIn("private", result["text"])
 
     def test_patch_scope(self):
         project = {"source": str(self.root / "clean")}

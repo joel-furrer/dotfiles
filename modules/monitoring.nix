@@ -19,7 +19,10 @@
           systemd.services.homelab-dashboard = {
             wantedBy = [ "multi-user.target" ];
             after = [ "network.target" ];
-            path = [ pkgs.systemd ];
+            path = [
+              pkgs.systemd
+              pkgs.tailscale
+            ];
             serviceConfig = {
               DynamicUser = true;
               ExecStart = "${pkgs.python3}/bin/python3 ${./monitoring/dashboard.py}";

@@ -1,5 +1,6 @@
 """Private Telegram client. Callbacks are opaque, short-lived, single-use capabilities."""
 
+import fcntl
 import json
 import os
 import re
@@ -165,9 +166,22 @@ class Chat:
                 [(tr("Aktualisieren", "Refresh"), cmd), ("Menu", "/start")],
             ]
         else:
-            verb = {"/service": "status", "/logs": "logs", "/restart": "restart", "!restart": "restart"}[cmd]
+            verb = {
+                "/service": "status",
+                "/logs": "logs",
+                "/restart": "restart",
+                "!restart": "restart",
+                "!dismiss": "restart",
+            }[cmd]
             if verb not in rules.get(arg, []):
                 return self.card(self.invalid)
+            if cmd in ("/restart", "!dismiss", "!restart"):
+                self.db.execute(
+                    "DELETE FROM buttons WHERE owner=? AND topic=? AND room=? AND cmd IN (?,?)",
+                    (self.owner, self.topic, self.sid, "!restart " + arg, "!dismiss " + arg),
+                )
+            if cmd == "!dismiss":
+                return self.card(tr("Neustart verworfen.", "Restart dismissed."))
             if cmd == "/restart":
                 return self.card(
                     tr(
@@ -177,7 +191,7 @@ class Chat:
                     [
                         [
                             (tr("Neustart bestätigen", "Confirm restart"), "!restart " + arg),
-                            (tr("Abbrechen", "Cancel"), "/services"),
+                            (tr("Abbrechen", "Cancel"), "!dismiss " + arg),
                         ]
                     ],
                 )
@@ -186,8 +200,10 @@ class Chat:
             ):
                 return self.card(tr("Aufgaben aktiv. Neustart gesperrt.", "Tasks active. Restart blocked."))
             request = {"action": verb, "unit": arg}
-            rows = [[(tr("Aktualisieren", "Refresh"), "/service " + arg)]]
-            if "logs" in rules[arg]:
+            rows = [
+                [(tr("Aktualisieren", "Refresh"), cmd + " " + arg if cmd == "/logs" else "/service " + arg)]
+            ]
+            if "logs" in rules[arg] and cmd != "/logs":
                 rows[0].append((tr("Ereignisse", "Events"), "/logs " + arg))
             if "restart" in rules[arg]:
                 rows.append([(tr("Neustart", "Restart"), "/restart " + arg)])
@@ -207,6 +223,13 @@ class Chat:
                 )
             if "text" in result and store.safe(result["text"]):
                 card["text"] = result["text"]
+                if request["action"] == "restart":
+                    title = (
+                        self.tr("✓ Neu gestartet", "✓ Restarted")
+                        if result.get("running")
+                        else self.tr("⚠ Dienst nicht aktiv", "⚠ Service inactive")
+                    )
+                    card["text"] = title + "\n" + card["text"]
                 return card
         except (OSError, ValueError):
             pass
@@ -244,7 +267,16 @@ class Chat:
             db.execute("INSERT OR REPLACE INTO prefs VALUES(?,?)", (owner, arg))
             self.de = arg == "de"
             return self.menu()
-        if cmd in ("/status", "/backups", "/services", "/service", "/logs", "/restart", "!restart"):
+        if cmd in (
+            "/status",
+            "/backups",
+            "/services",
+            "/service",
+            "/logs",
+            "/restart",
+            "!restart",
+            "!dismiss",
+        ):
             return self.admin(cmd, arg)
         if cmd in ("/projects", "/repos") or (cmd == "/new" and not arg):
             return self.card(
@@ -429,7 +461,7 @@ class Chat:
                     [("Status", "/git"), ("Diff", "/diff"), ("Branches", "/branches")],
                     *(
                         [[("GitHub", "/github"), ("PR · CI", "/checks")]]
-                        if project.get("github") and os.getenv("GITHUB_ENABLED") == "1"
+                        if level == "full" and project.get("github") and os.getenv("GITHUB_ENABLED") == "1"
                         else []
                     ),
                     [("Test", "/test"), (tr("PR-Entwurf", "PR draft"), "/pr")],
@@ -543,6 +575,9 @@ def consume(db, update, repos, allowed):
         sender = (cb or msg).get("from") or {}
         if not sender or not authorized(msg, allowed, sender):
             return
+        restored = one(db, "SELECT cutoff FROM recovery WHERE id=1")
+        if restored and msg.get("date", 0) <= restored["cutoff"]:
+            return
         owner, topic = sender["id"], msg.get("message_thread_id", 0)
         chat = Chat(db, repos, owner, topic, sender.get("language_code", "de"))
         body = msg["text"]
@@ -649,7 +684,13 @@ def updates(db, repos, allowed, api):
         elif state in ("failed", "interrupted", "expired"):
             rows = recovery(chat, task)
         elif state == "done" and task["action"] == "ask":
-            rows = [[("Diff", "/diff"), ("Test", "/test"), ("Git", "/git")]]
+            rows = [
+                [
+                    ("Diff", "/diff"),
+                    *([("Test", "/test")] if repos[repo].get("test") else []),
+                    ("Git", "/gitmenu"),
+                ]
+            ]
         code = False
         if state == "done" and not task["result"] and task["action"] in ("diff", "export"):
             title += "\n" + tr("Keine Änderungen vorhanden.", "No changes found.")
@@ -752,7 +793,13 @@ def transport():
                     chat, card = response
                     # Commit update watermark and consume the nonce before any external side effect.
                     if "operation" in card:
-                        card = chat.perform(card)
+                        if card["operation"][0] == "github":
+                            # Cover the remote side effect and its local receipt during backup.
+                            with open("/run/homelab-jobs.lock", "rb") as lock:
+                                fcntl.flock(lock, fcntl.LOCK_SH)
+                                card = chat.perform(card)
+                        else:
+                            card = chat.perform(card)
                     deliver(chat, card, api)
             updates(db, repos, allowed, api)
             delay = 1

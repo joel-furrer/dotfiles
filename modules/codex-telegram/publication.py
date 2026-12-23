@@ -46,8 +46,12 @@ def request(chat, cmd, arg):
             "SELECT p.* FROM publications p JOIN tasks t ON p.task=t.id WHERE t.room=? ORDER BY p.task DESC LIMIT 1",
             sid,
         )
-        if not pr or pr["merged"]:
-            return chat.card(chat.invalid)
+        if not pr:
+            return chat.card(
+                tr("Noch kein Pull Request in dieser Sitzung.", "No pull request in this session.")
+            )
+        if pr["merged"]:
+            return chat.card(f"✓ {project['github']} · PR #{pr['pr']} · main\n{pr['merged']}")
         payload.update(action="check", task=pr["task"], base=pr["base"], sha=pr["sha"], pr=pr["pr"])
         if cmd == "!merge":
             if not project.get("allowMerge") or arg != f"{pr['pr']} {pr['sha']} {pr['base']}":
@@ -61,6 +65,14 @@ def response(chat, request, result):
     name = chat.repos[request["project"]]["github"]
     action = request["action"]
     if "error" in result:
+        if action == "sync":
+            return chat.card(
+                tr(
+                    "Import fehlgeschlagen. Deine Sitzung bleibt erhalten.",
+                    "Import failed. Your current session is unchanged.",
+                ),
+                [[(tr("Erneut versuchen", "Try again"), "/sync")]],
+            )
         return chat.card(
             {
                 "stale": tr("Branch oder PR geändert. Erneut prüfen.", "Branch or PR changed. Review again."),
@@ -94,6 +106,14 @@ def response(chat, request, result):
                     [(tr("Neue Sitzung von main", "New session from main"), "/sync")],
                     [(tr("Änderungen prüfen", "Review export"), "/export"), ("PR · CI", "/checks")],
                 ],
+            )
+        source = one(chat.db, "SELECT sha FROM imports WHERE room=?", chat.sid)
+        if source and source["sha"] != base:
+            return chat.card(
+                tr(
+                    "main hat sich geändert. Änderungen in /sync erneut prüfen.",
+                    "main changed. Review changes in a fresh /sync session.",
+                )
             )
         task = request["task"]
         digest = request["digest"]

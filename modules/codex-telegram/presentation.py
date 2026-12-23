@@ -24,6 +24,18 @@ def chunks(text):
 
 
 def render(text, code=False, markdown=False):
+    # Keep short mixed prose and fenced code together, without splitting HTML entities.
+    message = ""
+    for part in fragments(text, code, markdown):
+        if message and len((message + part).encode("utf-16-le")) > 7900:
+            yield message
+            message = ""
+        message += part
+    if message:
+        yield message
+
+
+def fragments(text, code, markdown):
     start = 0
     for match in FENCE.finditer(text) if markdown and not code else ():
         for part in chunks(text[start : match.start()]):

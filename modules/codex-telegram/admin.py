@@ -51,6 +51,18 @@ def backups():
     hours = (time.time() - stamp.stat().st_mtime) / 3600 if stamp.is_file() else None
     age = f"{hours:.1f} h" if hours is not None else "—"
     lines = [("✓" if hours is not None and hours < 36 else "⚠") + " Restic · " + age]
+    verified = root / "restore-ok"
+    latest = root / "snapshots"
+    if verified.is_file() and latest.is_file():
+        try:
+            sid = verified.read_text().strip()
+        except PermissionError:  # Compatibility with the original timestamp-only marker.
+            sid = ""
+        if re.fullmatch(r"[0-9a-f]{8}", sid):
+            prefix = "✓" if latest.read_text().startswith(sid + "  ") else "⚠"
+            lines.append(f"{prefix} Restore · {sid}")
+    if not verified.is_file() or time.time() - verified.stat().st_mtime > 36 * 3600:
+        lines.append("⚠ Restore > 36 h / —")
     for file in ("snapshots", "restore-ok"):
         path = root / file
         if path.is_file():
@@ -133,7 +145,14 @@ def handle(request):
     elif action != "status":
         raise PermissionError("Action denied")
     status = command("systemctl", "show", unit, "--property=ActiveState,SubState,Result,NRestarts")
-    return {"text": unit + "\n" + status}
+    fields = dict(re.findall(r"^(ActiveState|SubState|Result|NRestarts)=([a-z0-9-]+)$", status, re.MULTILINE))
+    if len(fields) != 4:
+        return {"error": "unavailable"}
+    return {
+        "text": f"{unit} · {fields['ActiveState']} / {fields['SubState']}\n"
+        f"Result · {fields['Result']} · Auto-restarts · {fields['NRestarts']}",
+        "running": fields["ActiveState"] == "active",
+    }
 
 
 if __name__ == "__main__":

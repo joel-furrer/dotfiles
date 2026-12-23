@@ -36,6 +36,17 @@ def check(root):
                     session = stage / "homelab-agent/sessions" / str(int(sid))
                     if not (session / "work/.git").is_dir() or not (session / "runtime/sessions").is_dir():
                         raise ValueError("Incomplete session snapshot")
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='imports'").fetchone():
+                    for (sha,) in db.execute("SELECT DISTINCT sha FROM imports"):
+                        if (
+                            not re.fullmatch("[0-9a-f]{40}", sha)
+                            or not (root / "var/lib/homelab-import" / sha).is_dir()
+                        ):
+                            raise ValueError("Missing imported repository")
+                if db.execute("PRAGMA foreign_key_check").fetchone():
+                    raise ValueError("Broken queue references")
+    if (root / "var/lib/homelab-codex").exists():
+        raise ValueError("Login directory must be excluded")
     for path in (
         "home/joel/dev",
         "etc/ssh/ssh_host_ed25519_key",
@@ -67,7 +78,10 @@ def main():
     with tempfile.TemporaryDirectory(dir="/var/cache/homelab-restore") as folder:
         run("restore", recent[0]["id"], "--verify", "--target", folder)
         check(Path(folder))
-    (STATUS / "restore-ok").touch()
+    verified = STATUS / "restore.new"
+    verified.write_text(recent[0]["id"][:8] + "\n")
+    verified.chmod(0o644)
+    verified.replace(STATUS / "restore-ok")
     print("Snapshot content, databases and recovery paths verified", flush=True)
 
 
