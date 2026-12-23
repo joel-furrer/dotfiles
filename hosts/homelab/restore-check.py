@@ -24,30 +24,27 @@ def check(root):
     agent = stage / "homelab-agent"
     if any(agent.glob("sessions/*/runtime/log*")) or any(agent.rglob("auth.json")):
         raise ValueError("Unexpected authentication or diagnostics data")
-    for relative in ("forgejo/data/forgejo.db", "homelab-telegram/queue.sqlite"):
-        path = stage / relative
-        if path.resolve() != path or not path.is_file():
-            raise ValueError("Missing service database")
-        with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                raise ValueError("Database integrity check failed")
-            if (
-                relative.startswith("homelab-telegram")
-                and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rooms'").fetchone()
-            ):
-                for (sid,) in db.execute("SELECT id FROM rooms WHERE thread IS NOT NULL AND removed=0"):
-                    session = stage / "homelab-agent/sessions" / str(int(sid))
-                    if not (session / "work/.git").is_dir() or not (session / "runtime/sessions").is_dir():
-                        raise ValueError("Incomplete session snapshot")
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='imports'").fetchone():
-                    for (sha,) in db.execute("SELECT DISTINCT sha FROM imports"):
-                        if (
-                            not re.fullmatch("[0-9a-f]{40}", sha)
-                            or not (root / "var/lib/homelab-import" / sha).is_dir()
-                        ):
-                            raise ValueError("Missing imported repository")
-                if db.execute("PRAGMA foreign_key_check").fetchone():
-                    raise ValueError("Broken queue references")
+    path = stage / "homelab-telegram/queue.sqlite"
+    if path.resolve() != path or not path.is_file():
+        raise ValueError("Missing Telegram database")
+    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise ValueError("Database integrity check failed")
+        if db.execute("PRAGMA foreign_key_check").fetchone():
+            raise ValueError("Broken queue references")
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        if "rooms" in tables:
+            for (sid,) in db.execute("SELECT id FROM rooms WHERE thread IS NOT NULL AND removed=0"):
+                session = agent / "sessions" / str(int(sid))
+                if not (session / "work/.git").is_dir() or not (session / "runtime/sessions").is_dir():
+                    raise ValueError("Incomplete session snapshot")
+        if "imports" in tables:
+            for (sha,) in db.execute("SELECT DISTINCT sha FROM imports"):
+                if (
+                    not re.fullmatch("[0-9a-f]{40}", sha)
+                    or not (root / "var/lib/homelab-import" / sha).is_dir()
+                ):
+                    raise ValueError("Missing imported repository")
     if (root / "var/lib/homelab-codex").exists():
         raise ValueError("Login directory must be excluded")
     for path in (
@@ -85,7 +82,7 @@ def main():
     verified.write_text(recent[0]["id"][:8] + "\n")
     verified.chmod(0o644)
     verified.replace(STATUS / "restore-ok")
-    print("Snapshot content, databases and recovery paths verified", flush=True)
+    print("Snapshot content, Telegram database and recovery paths verified", flush=True)
 
 
 if __name__ == "__main__":

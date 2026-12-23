@@ -13,8 +13,8 @@ sync_service() {
     fi
     rsync -aH --delete "$@" "/var/lib/$name/" "$stage/$name/"
 }
-# Copy large repositories while online and resync the final changes while quiescent.
-for name in forgejo homelab-agent homelab-telegram; do
+# Copy session data while online and resync the final changes while quiescent.
+for name in homelab-agent homelab-telegram; do
     if test -d "/var/lib/$name"; then
         mkdir -p "$stage/$name"
         rc=0
@@ -25,13 +25,13 @@ done
 # Quiesce only when the worker is idle. On contention the existing timer retries.
 exec 9</run/homelab-jobs.lock
 flock --exclusive --nonblock 9 || exit 1
-for unit in homelab-telegram homelab-agent forgejo; do
+for unit in homelab-telegram homelab-agent; do
     if systemctl is-active --quiet "$unit.service"; then
         echo "$unit.service" >> "$restart"
         systemctl stop "$unit.service"
     fi
 done
-for name in forgejo homelab-agent homelab-telegram; do
+for name in homelab-agent homelab-telegram; do
     if test -d "/var/lib/$name"; then
         sync_service "$name" --checksum
     fi

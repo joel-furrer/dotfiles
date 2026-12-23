@@ -44,7 +44,9 @@
     passwordFile = config.sops.secrets.resticPassword.path;
     environmentFile = config.sops.secrets.resticEnvironment.path;
     paths = [
-      "/var/cache/homelab-snapshot"
+      # Only include active services. Retired directories can remain in staging.
+      "/var/cache/homelab-snapshot/homelab-agent"
+      "/var/cache/homelab-snapshot/homelab-telegram"
       "/home/joel/dev"
       "/var/lib/tailscale"
       "/etc/ssh"

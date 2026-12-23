@@ -5,7 +5,7 @@ See [Homelab operations](hosts/homelab/README.md).
 | --- | --- | --- |
 | `nixosConfigurations.school-laptop` | HP EliteBook, x86_64, UEFI/systemd-boot | Shared tools, KDE Plasma and school software |
 | `nixosConfigurations.wsl-work` | NixOS-WSL, x86_64 | Shared tools, Windows integration and work packages |
-| `nixosConfigurations.homelab` | Ryzen 9 9950X, x86_64, UEFI/systemd-boot | [Headless development host, Forgejo and private remote access](hosts/homelab/README.md) |
+| `nixosConfigurations.homelab` | Ryzen 9 9950X, x86_64, UEFI/systemd-boot | [Headless Codex host, GitHub integration and private remote access](hosts/homelab/README.md) |
 
 The laptop runs NixOS 26.05. WSL and homelab use the locked `nixos-unstable` input. Each host imports its matching Home Manager NixOS module and sets the system and home `stateVersion` to `"26.05"`. The public WSL host builds independently. The existing work installation uses the private extension described below.
 
@@ -18,7 +18,7 @@ The laptop runs NixOS 26.05. WSL and homelab use the locked `nixos-unstable` inp
 | `flake.nix` | Inputs and flake-parts entry point |
 | `modules/profiles.nix` | Profile declarations |
 | `modules/{tailscale,backup-source,backup-receiver}.nix` | Shared private networking, Restic source and append-only laptop receiver |
-| `modules/{codex-telegram,forgejo,monitoring}.nix` | [Homelab development, mobile sessions and status](hosts/homelab/README.md#mobile-development) |
+| `modules/{codex-telegram,operations,monitoring}.nix` | [Homelab development, mobile sessions and status](hosts/homelab/README.md#mobile-development) |
 | `modules/hosts/*.nix` | Host composition |
 | `modules/account.nix` | User account and Home Manager integration |
 | `modules/{fish,git,direnv,lf,neovim}.nix` | Shared program configuration |
