@@ -20,13 +20,12 @@ nix run github:nix-community/nixos-anywhere/d4613c2d04de3d3e0208f8dc1fcbdd0b655b
   --phases disko,install,reboot --target-host "root@$installer"
 ```
 
-For updates, fast-forward both checkouts to the reviewed branch. Build on the laptop, then activate in your private terminal. Leave an SSH session open during network changes.
+For homelab updates, fast-forward both checkouts to the reviewed branch. Build locally, then activate only homelab from a private terminal. Leave an SSH session open during network changes.
 
 ```bash
 git pull --ff-only
 nix flake check --no-write-lock-file
 nix build --no-link .#nixosConfigurations.school-laptop.config.system.build.toplevel .#nixosConfigurations.homelab.config.system.build.toplevel
-nixos-rebuild switch --flake .#school-laptop --sudo
 ssh joel@homelab 'git -C ~/dev/dotfiles pull --ff-only'
 ssh -t joel@homelab 'nixos-rebuild switch --flake /home/joel/dev/dotfiles#homelab --sudo'
 ```
@@ -60,25 +59,60 @@ sudo -u forgejo forgejo --work-path /var/lib/forgejo --config /var/lib/forgejo/c
 
 Add your public Git key in Forgejo account settings. Clone with `git clone ssh://forgejo@homelab:2222/joel/PROJECT.git` or use the web UI's HTTP clone URL. For a GitHub pull mirror, use Forgejo's migration form. Private upstreams require a read-only credential scoped to the repository. Actions runners are disabled.
 
-## Mobile jobs and alerts
+## Mobile development
 
-From the checkout, enter `nix develop .#homelab` and set `export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/homelab.txt"` in Bash. Keep an offline recovery copy of that identity. SOPS encrypts each service file to its host and the recovery recipient. Edit using `sops edit hosts/homelab/agent.enc.yaml` and track only ciphertext. Set `telegramToken` (from BotFather) and `telegramUsers` (a string containing a JSON array of authorized numeric IDs). From an SSH terminal on homelab, enroll the dedicated worker with `sudo -u homelab-agent env HOME=/var/lib/homelab-codex CODEX_HOME=/var/lib/homelab-codex codex login --device-auth`. Verify with the same command ending in `login status`. The CLI uses its ChatGPT login for approved model jobs. Re-enroll after recovering the host. A private `scratch` workspace is available for new tasks. [Codex non-interactive execution](https://developers.openai.com/codex/noninteractive/)
+The feature in `modules/codex-telegram.nix` contributes to `profiles.homelab`. It runs two systemd services under the unprivileged `homelab-agent` account with different mount restrictions. The Telegram transport owns long polling and receives its token through LoadCredential. Only the worker sees the ChatGPT login. Both check the numeric allowlist. No webhook, inbound port, desktop process or shared GitHub credential is required.
 
-Authorize a secret-free working copy in `hosts/homelab/workspaces.json`, for example `{"example":{"test":["python3","-m","unittest","discover"]}}`. Import the reviewed tracked files without repository credentials on the server:
+### Enrollment and updates
+
+Enter `nix develop .#homelab` and set `export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/homelab.txt"` in Bash. Keep the recovery identity offline too. Use `sops edit hosts/homelab/agent.enc.yaml` for `telegramToken` and `telegramUsers` (a string containing a JSON array of numeric IDs). Deploy and restart both services after changes to credentials. In a private SSH terminal on the server, run
+
+```bash
+sudo -u homelab-agent env HOME=/var/lib/homelab-codex CODEX_HOME=/var/lib/homelab-codex codex login --device-auth
+sudo -u homelab-agent env HOME=/var/lib/homelab-codex CODEX_HOME=/var/lib/homelab-codex codex login status
+```
+
+[ChatGPT sign-in](https://developers.openai.com/codex/auth/) uses the account's allowance and refreshes automatically during use. Re-enroll after revocation, expiry or restore. API-key accounts are rejected. Stop work if the account runs out of allowance. When updating the locked Codex package, regenerate its schema locally with `codex app-server generate-json-schema --out "$tmp"` in a temporary directory. Recheck [App Server](https://developers.openai.com/codex/app-server/) initialization, thread resume, input requests and approvals against that version. The CLI labels App Server experimental. The default-mode question tool is also experimental.
+
+### Everyday use
+
+1. Open the private chat and send `/start`. Select **Projects** or send `/new scratch`. The first natural-language task needs confirmation. Continue by sending messages. Use `/settings` to switch language.
+2. Reply directly to a question or use its buttons. Review prompts before approving. The bot rejects command escalation, additional permissions, secret input and unknown tools. In-sandbox edits may proceed automatically. Only bounded workspace patches qualify for interactive file approvals. The initial task confirmation and local Git confirmations belong to the bot.
+3. Use `/tasks`, `/cancel`, `/retry`, `/git`, `/diff`, `/test`, `/branches`, `/branch NAME`, `/commit MESSAGE` and `/pr` (draft text). Git status and diff refer to the current session's HEAD. Check the diff before committing. Tests execute the project's declared argv without network or login mounts.
+4. Use `/sessions`, `/use ID`, `/rename NAME`, `/archive`, `/restore ID` or `/delete ID`. Deletion requires an archived session and confirmation. It hides the session and retains its files for recovery. Each private topic has its own selection. If [private topics](https://core.telegram.org/bots/api#user) are disabled, use the same menu in the main chat. Groups, forwards and attachments are ignored.
+5. For dotfiles, `/export` creates a patch against the initial snapshot, including committed changes. On homelab, configure your Git identity and GitHub CLI separately. Review `homelab-publish ID` in an SSH terminal. It applies the export to a fresh main checkout, checks paths and secrets, shows the diff and asks for the branch name before pushing and opening a draft PR. Changes to the agent, policy and protected files need manual review outside this command. Resolve conflicts, review CI and merge as a human on GitHub. The bot has no remote write credentials.
+
+### Project policy
+
+[Telegram bot chats](https://telegram.org/faq#q-how-secure-is-telegram) are cloud chats. Never send passwords, private data, raw logs or credentials. Content filters cannot recognize every secret. Only register sources you are authorized to share with the model provider. The public dotfiles snapshot comes from the deployed flake. Scratch starts empty. No repository is discovered automatically.
+
+| `privacy` in [workspaces.nix](workspaces.nix) | Telegram delivery |
+| --- | --- |
+| `full` | Scanned answers, questions, diffs and test output |
+| `restricted` | Status and report reference. Explicit per-result disclosure for content including answers |
+| `status-only` | Status and private SSH report reference |
+| `disabled` or omitted | Hidden and denied |
+
+For another repository, first review it over SSH. Use a fresh directory under `/var/lib/homelab-agent/workspaces/NAME` owned by the worker and mode 0700. Import only reviewed tracked files, for example from a private Bash terminal on homelab:
 
 ```bash
 set -o pipefail
-work=/var/lib/homelab-agent/workspaces/example
-sudo -u homelab-agent mkdir -m 700 "$work"
-git -C ~/dev/example archive HEAD | sudo -u homelab-agent tar -xf - -C "$work"
-sudo -u homelab-agent git -C "$work" init -b main
-sudo -u homelab-agent git -C "$work" add .
-sudo -u homelab-agent git -C "$work" -c user.name=Homelab -c user.email=agent@localhost commit -m 'Import reviewed source'
+dest=/var/lib/homelab-agent/workspaces/example
+sudo -u homelab-agent mkdir -m 700 "$dest" &&
+  git -C ~/dev/example archive HEAD | sudo -u homelab-agent tar -xf - -C "$dest"
 ```
 
-Rebuild after changing encrypted files or the registry. In a private bot chat use `/status`, `/repos`, then `/new REPO TASK` and `/approve ID` or `/reject ID`. Jobs run in isolated drafts. The bot sends progress and completion notices. Use `/jobs`, `/cancel ID`, `/sessions`, or `/continue ID TASK`. Use `/test ID`, `/diff ID`, `/branch ID NAME` and `/pr ID` to test, review or prepare a change. Use `/logs ID` for the SSH command to read the result. Review and publish changes under your human Git identity.
+Add `example = { privacy = "restricted"; test = [ "make" "test" ]; };` to the registry, review and deploy. Never reference a private checkout as a Nix path. New sessions copy a filtered snapshot, excluding symlinks, Git history, secret files and local configuration. Gitleaks checks the import. Existing sessions keep their own copies. Changes proposed in a session cannot change the deployed registry. When tightening policy, stop both services before deployment and review outstanding tasks. Older Telegram messages remain in Telegram.
 
-Bot chats are Telegram cloud chats. Telegram receives prompts and job metadata. Model requests send authorized source context to the API provider. Review output and diffs over SSH. Keep secrets out of workspaces. [Telegram privacy](https://telegram.org/faq#q-how-secure-is-telegram)
+### Operations and recovery
+
+SQLite WAL holds selections, tasks, short-lived decisions and the update watermark under `/var/lib/homelab-telegram`. Older queue records remain inert. Worker sessions, Git copies and scanned reports live under `/var/lib/homelab-agent`. Each turn runs a local App Server over stdio in Bubblewrap. The outer namespace sees only the job closure, session workspace, runtime state and fixed TLS routes to ChatGPT and OpenAI authentication. Codex's inner permissions deny shell access to authentication, session state, proxy sockets and network. Repository text and tool output cannot authorize actions. Only the Telegram operator can respond to a current request in the originating conversation.
+
+Allow 10 minutes for decisions, 15 minutes for queued tasks and 30 minutes per execution. One model turn and one local task can run concurrently in separate sessions. The queue serializes model turns to protect the shared login. Cancellation or interruption may leave partial edits. Inspect `/diff` before retrying. Restarting the worker marks running work interrupted. It never automatically replays a running command. Delivery may repeat after transport failure. Use `/tasks` to redisplay a pending question. Large reports are capped for Telegram. Review the corresponding file over SSH. Only the review group can read reports.
+
+Check `systemctl status homelab-{telegram,agent} homelab-codex-{chat,login}.socket`, `journalctl -u homelab-agent -u homelab-telegram --since today` and the login status privately. If the bot is silent, verify the allowlist, polling exclusivity, network and SOPS deployment. Use `sudo systemctl restart homelab-agent homelab-telegram` after confirming that no work is active. Restore the queue and agent directories from the same backup while both services are stopped. Before starting them, invalidate old buttons, requests and queued decisions and ensure Telegram will not redeliver pre-restore updates. Keep retained reports and archived sessions until manually reviewed. The ChatGPT login is excluded from the agent snapshot.
+
+## Alerts
 
 For outage alerts, create an external Healthchecks check with a five-minute period, a grace interval and an email destination independent of the server. Use `sops edit hosts/homelab/heartbeat.enc.yaml` to store its private HTTPS ping URL as `heartbeatURL` and rebuild. The timer sends a heartbeat only when SSH, Tailscale, Forgejo and the dashboard are healthy; enrolled agent services must be active too. With the external check receiving pings, stop `homelab-heartbeat.timer`, verify a phone alert, restart it and confirm recovery. [Healthchecks](https://healthchecks.io/docs/)
 

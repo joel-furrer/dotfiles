@@ -6,7 +6,7 @@
 | `nixosConfigurations.wsl-work` | NixOS-WSL, x86_64 | Shared tools, Windows integration and work packages |
 | `nixosConfigurations.homelab` | Ryzen 9 9950X, x86_64, UEFI/systemd-boot | [Headless development host, Forgejo and private remote access](hosts/homelab/README.md) |
 
-The laptop runs NixOS 26.05. WSL uses the locked `nixos-unstable` input. Each host imports its matching Home Manager NixOS module and sets the system and home `stateVersion` to `"26.05"`. The public WSL host builds independently. The existing work installation uses the private extension described below.
+The laptop runs NixOS 26.05. WSL and homelab use the locked `nixos-unstable` input. Each host imports its matching Home Manager NixOS module and sets the system and home `stateVersion` to `"26.05"`. The public WSL host builds independently. The existing work installation uses the private extension described below.
 
 ## Architecture
 
@@ -17,6 +17,7 @@ The laptop runs NixOS 26.05. WSL uses the locked `nixos-unstable` input. Each ho
 | `flake.nix` | Inputs and flake-parts entry point |
 | `modules/profiles.nix` | Profile declarations |
 | `modules/{tailscale,backup-source,backup-receiver}.nix` | Shared private networking, Restic source and append-only laptop receiver |
+| `modules/{codex-telegram,forgejo,monitoring}.nix` | [Homelab development, mobile sessions and status](hosts/homelab/README.md#mobile-development) |
 | `modules/hosts/*.nix` | Host composition |
 | `modules/account.nix` | User account and Home Manager integration |
 | `modules/{fish,git,direnv,lf,neovim}.nix` | Shared program configuration |
@@ -28,7 +29,7 @@ The laptop runs NixOS 26.05. WSL uses the locked `nixos-unstable` input. Each ho
 | `hosts/wsl-work/packages.nix` | Additional work packages imported by the WSL host module |
 | `fish/`, `nvim/`, `kitty/`, `kde/` | Application and desktop configuration files |
 
-**Adding a feature.** For example, create `modules/fzf.nix` with the following contents and add it to Git to enable Fish integration on both hosts.
+**Adding a feature.** For example, create `modules/fzf.nix` with the following contents and add it to Git to enable Fish integration on all three hosts.
 
 ```nix
 {
@@ -136,17 +137,17 @@ sudo mkdir -m 0700 /etc/nixos/wsl-work &&
   sudo nixos-rebuild switch --flake 'path:/etc/nixos/wsl-work#wsl-work'
 ```
 
-Both hosts read the existing Git identity from `~/.gitconfig`. You can also set it per repository or with `includeIf.gitdir`. Run `git var GIT_AUTHOR_IDENT` in a project to check the effective identity.
+All three hosts read the existing Git identity from `~/.gitconfig`. You can also set it per repository or with `includeIf.gitdir`. Run `git var GIT_AUTHOR_IDENT` in a project to check the effective identity.
 
 ## Updates
 
-For public feature changes, validate both hosts. For a package update, update the relevant input in the public checkout and review the lock diff before building.
+For public feature changes, validate all three hosts. For a package update, update the relevant input in the public checkout and review the lock diff before building.
 
 ```sh
 nix flake update nixpkgs
 git diff -- flake.lock
 nix flake check
-nix build --no-link .#nixosConfigurations.school-laptop.config.system.build.toplevel .#nixosConfigurations.wsl-work.config.system.build.toplevel
+nix build --no-link .#nixosConfigurations.school-laptop.config.system.build.toplevel .#nixosConfigurations.wsl-work.config.system.build.toplevel .#nixosConfigurations.homelab.config.system.build.toplevel
 ```
 
 Activate the laptop from its checkout with the school laptop command above. For the existing WSL installation, publish the public commit first. When moving off the migration snapshot, change the private flake's `dotfiles.url` from `path:./dotfiles` to `github:joel-furrer/dotfiles`. Update only the private `dotfiles` input, review its revision, then check, build and activate the extended host.
