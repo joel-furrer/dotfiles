@@ -23,5 +23,5 @@ def ping(units):
         return False
 
 
-if __name__ == "__main__":
+def main():
     sys.exit(0 if ping(sys.argv[1:]) else 1)

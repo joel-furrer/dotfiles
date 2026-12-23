@@ -26,14 +26,6 @@
           default = null;
         };
         paths = lib.mkOption { type = lib.types.listOf lib.types.str; };
-        prepare = lib.mkOption {
-          type = lib.types.lines;
-          default = "";
-        };
-        cleanup = lib.mkOption {
-          type = lib.types.lines;
-          default = "";
-        };
       };
 
       config = {
@@ -52,20 +44,9 @@
             Persistent = true;
           };
           checkOpts = [ "--read-data-subset=5%" ];
-          backupPrepareCommand = ''
-            #! ${pkgs.runtimeShell}
-            set -eu
-            # Check connectivity and credentials before pausing any local writers.
-            ${pkgs.coreutils}/bin/timeout 90 ${pkgs.restic}/bin/restic cat config --no-lock >/dev/null
-            ${cfg.prepare}
-          '';
-          backupCleanupCommand = cfg.cleanup;
         };
         systemd.services.${unit} = {
-          path = [
-            pkgs.rsync
-            pkgs.systemd
-          ];
+          path = [ pkgs.systemd ];
           postStart = "touch /var/lib/restic-status/${name}-ok";
           serviceConfig = {
             ExecCondition = pkgs.writeShellScript "backup-due" ''

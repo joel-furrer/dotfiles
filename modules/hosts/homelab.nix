@@ -1,7 +1,7 @@
 { config, inputs, ... }:
 {
   perSystem = { pkgs, ... }: {
-    checks.homelab-operations =
+    checks.homelab-monitor =
       let
         host = config.flake.nixosConfigurations.homelab.config;
         policy = builtins.fromJSON (builtins.readFile ../../hosts/homelab/tailnet-policy.json);
@@ -9,8 +9,7 @@
         ports = pkgs.lib.sort builtins.lessThan host.networking.firewall.interfaces.tailscale0.allowedTCPPorts;
         grants = pkgs.lib.unique (pkgs.lib.concatMap (grant: grant.ip) inbound);
         sources = host.services.restic.backups.homelab.paths;
-        stage = "/var/cache/homelab-snapshot";
-        units = builtins.attrNames (import ../../hosts/homelab/operations.nix);
+        bot = host.systemd.services.homelab-telegram.serviceConfig;
       in
       assert
         ports == [
@@ -18,17 +17,15 @@
           9090
         ];
       assert pkgs.lib.sort builtins.lessThan grants == map (port: "tcp:${toString port}") ports;
-      assert builtins.all (name: builtins.hasAttr name host.systemd.services) units;
-      assert
-        builtins.filter (pkgs.lib.hasPrefix stage) sources == [
-          "${stage}/homelab-agent"
-          "${stage}/homelab-telegram"
-        ];
-      pkgs.runCommand "homelab-operations-checks" { } ''
-        mkdir -p tests hosts/homelab modules/monitoring
+      assert bot.DynamicUser && bot.NoNewPrivileges && bot.ProtectHome;
+      assert bot.CapabilityBoundingSet == "";
+      assert builtins.elem "/var/lib/private/homelab-monitor/state.json" sources;
+      assert builtins.elem "/home/joel/dev" sources;
+      pkgs.runCommand "homelab-monitor-checks" { } ''
+        mkdir -p tests hosts/homelab modules
         cp ${../../tests/test_homelab.py} tests/test_homelab.py
         cp ${../../hosts/homelab/restore-check.py} hosts/homelab/restore-check.py
-        cp ${../monitoring/heartbeat.py} modules/monitoring/heartbeat.py
+        cp -r ${../monitoring} modules/monitoring
         ${pkgs.python3}/bin/python3 -B tests/test_homelab.py
         touch "$out"
       '';

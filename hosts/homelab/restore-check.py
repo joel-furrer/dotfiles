@@ -1,11 +1,9 @@
 """Verify a complete snapshot in a disposable, private directory without touching live data."""
 
-import contextlib
 import datetime
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import tempfile
 from pathlib import Path
@@ -20,40 +18,28 @@ def run(*args):
 
 
 def check(root):
-    stage = root / "var/cache/homelab-snapshot"
-    agent = stage / "homelab-agent"
-    if any(agent.glob("sessions/*/runtime/log*")) or any(agent.rglob("auth.json")):
-        raise ValueError("Unexpected authentication or diagnostics data")
-    path = stage / "homelab-telegram/queue.sqlite"
-    if path.resolve() != path or not path.is_file():
-        raise ValueError("Missing Telegram database")
-    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-            raise ValueError("Database integrity check failed")
-        if db.execute("PRAGMA foreign_key_check").fetchone():
-            raise ValueError("Broken queue references")
-        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        if "rooms" in tables:
-            for (sid,) in db.execute("SELECT id FROM rooms WHERE thread IS NOT NULL AND removed=0"):
-                session = agent / "sessions" / str(int(sid))
-                if not (session / "work/.git").is_dir() or not (session / "runtime/sessions").is_dir():
-                    raise ValueError("Incomplete session snapshot")
-        if "imports" in tables:
-            for (sha,) in db.execute("SELECT DISTINCT sha FROM imports"):
-                if (
-                    not re.fullmatch("[0-9a-f]{40}", sha)
-                    or not (root / "var/lib/homelab-import" / sha).is_dir()
-                ):
-                    raise ValueError("Missing imported repository")
-    if (root / "var/lib/homelab-codex").exists():
-        raise ValueError("Login directory must be excluded")
+    state = root / "var/lib/private/homelab-monitor/state.json"
+    if state.resolve() != state or not state.is_file() or state.stat().st_size > 1_000_000:
+        raise ValueError("Missing monitor state")
+    data = json.loads(state.read_text())
+    if type(data.get("offset")) is not int or not isinstance(data.get("alerts"), dict):
+        raise ValueError("Invalid monitor state")
+    home = root / "home/joel/.codex"
+    for file in home.rglob("*"):
+        if file.is_symlink() or (
+            file.is_file()
+            and not re.fullmatch(
+                r"(?:(?:archived_sessions|sessions)/(?:[0-9]+/)*rollout-[0-9a-fA-FTZ:._-]+\.jsonl|session_index\.jsonl)",
+                file.relative_to(home).as_posix(),
+            )
+        ):
+            raise ValueError("Unexpected personal runtime data")
     for path in (
         "home/joel/dev",
         "etc/ssh/ssh_host_ed25519_key",
         "var/lib/tailscale",
         "var/lib/homelab-bootstrap/joel.hash",
         "etc/machine-id",
-        "var/cache/homelab-snapshot/homelab-agent",
     ):
         if not (root / path).exists():
             raise ValueError("Missing recovery data")
@@ -82,7 +68,7 @@ def main():
     verified.write_text(recent[0]["id"][:8] + "\n")
     verified.chmod(0o644)
     verified.replace(STATUS / "restore-ok")
-    print("Snapshot content, Telegram database and recovery paths verified", flush=True)
+    print("Snapshot content, monitoring state and recovery paths verified", flush=True)
 
 
 if __name__ == "__main__":

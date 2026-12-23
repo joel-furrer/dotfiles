@@ -1,4 +1,6 @@
 {
+  profiles.homelab = { pkgs, ... }: { home-manager.users.joel.home.packages = [ pkgs.codex ]; };
+
   profiles.base = { pkgs, ... }: {
     environment.systemPackages = with pkgs; [
       bat

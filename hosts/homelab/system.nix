@@ -65,10 +65,8 @@
     AllowHibernation = false;
   };
   environment.systemPackages = with pkgs; [
-    codex
     htop
     curl
-    sqlite
     restic
     sops
     age

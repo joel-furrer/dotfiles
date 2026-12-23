@@ -19,7 +19,4 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - run: nix flake check --no-build --no-write-lock-file
-      - run: |
-          nix build --no-link --no-write-lock-file \
-            .#checks.x86_64-linux.homelab-agent \
-            .#checks.x86_64-linux.homelab-operations
+      - run: nix build --no-link --no-write-lock-file .#checks.x86_64-linux.homelab-monitor

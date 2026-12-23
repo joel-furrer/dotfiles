@@ -1,9 +1,0 @@
-# Codex diagnostics can contain authorization metadata. Preserve only durable state.
-- auth.json
-+ /sessions/*/runtime/sessions/
-+ /sessions/*/runtime/state_*.sqlite*
-+ /sessions/*/runtime/goals_*.sqlite*
-+ /sessions/*/runtime/memories_*.sqlite*
-+ /sessions/*/runtime/queue_*.sqlite*
-+ /sessions/*/runtime/thread_history_*.sqlite*
-- /sessions/*/runtime/*
