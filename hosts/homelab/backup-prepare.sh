@@ -13,6 +13,9 @@ for name in forgejo homelab-agent homelab-telegram; do
         test "$rc" -eq 0 || test "$rc" -eq 24
     fi
 done
+# Quiesce only when the worker is idle. On contention the existing timer retries.
+exec 9</run/homelab-jobs.lock
+flock --exclusive --nonblock 9 || exit 1
 for unit in homelab-telegram homelab-agent forgejo; do
     if systemctl is-active --quiet "$unit.service"; then
         echo "$unit.service" >> "$restart"

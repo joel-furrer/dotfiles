@@ -22,6 +22,10 @@
     "status"
     "logs"
   ];
+  homelab-restore-check = [
+    "status"
+    "logs"
+  ];
   sshd = [ "status" ];
   restic-backups-homelab = [
     "status"
