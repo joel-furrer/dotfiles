@@ -1,5 +1,5 @@
 creation_rules:
-    - path_regex: ^hosts/homelab/(agent|backup|heartbeat|github)\.enc\.yaml$
+    - path_regex: ^hosts/homelab/(telegram|backup|heartbeat)\.enc\.yaml$
       age: age1ehy8anwtv2se3dj90cz3a82d0ga20svu0ta85wzlvwstzj9rh3qsmdurl9,age14l6czw25ulkp8m5g3vqredyn4kedwhrwadgw2v7p3ll4c5vucerqlr9jkh
     - path_regex: ^hosts/school-laptop/(receiver|swiss-address)\.enc\.yaml$
       age: age1ehy8anwtv2se3dj90cz3a82d0ga20svu0ta85wzlvwstzj9rh3qsmdurl9,age1nuzx0v8agqt3grcdphxfcta9c4c2nqu327h0ttjttmmmm5945e5q35lqg5

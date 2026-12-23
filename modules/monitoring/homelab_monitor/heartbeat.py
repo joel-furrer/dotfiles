@@ -14,15 +14,14 @@ def ping(units):
     if urlsplit(url).scheme != "https":
         return False
     try:
-        for endpoint in ("http://127.0.0.1:3000/api/healthz", "http://127.0.0.1:9090/"):
-            with urllib.request.urlopen(endpoint, timeout=5) as reply:
-                if reply.status != 200:
-                    return False
+        with urllib.request.urlopen("http://127.0.0.1:9090/", timeout=5) as reply:
+            if reply.status != 200:
+                return False
         with urllib.request.urlopen(url, timeout=10) as reply:
             return reply.status == 200
     except OSError:
         return False
 
 
-if __name__ == "__main__":
+def main():
     sys.exit(0 if ping(sys.argv[1:]) else 1)

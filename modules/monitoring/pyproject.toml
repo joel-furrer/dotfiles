@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "homelab-monitor"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+homelab-monitor = "homelab_monitor.telegram:main"
+homelab-dashboard = "homelab_monitor.dashboard:main"
+homelab-heartbeat = "homelab_monitor.heartbeat:main"

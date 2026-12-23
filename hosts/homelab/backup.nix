@@ -10,7 +10,6 @@
     resticEnvironment.sopsFile = ./backup.enc.yaml;
   };
   systemd.services.restic-backups-homelab = {
-    path = [ pkgs.util-linux ];
     postStart = lib.mkAfter "systemctl --no-block start homelab-restore-check.service";
   };
   # Run in a separate unit so a failed restore is visible independently of upload success.
@@ -44,22 +43,32 @@
     passwordFile = config.sops.secrets.resticPassword.path;
     environmentFile = config.sops.secrets.resticEnvironment.path;
     paths = [
-      "/var/cache/homelab-snapshot"
+      "/var/lib/private/homelab-monitor/state.json"
       "/home/joel/dev"
       "/var/lib/tailscale"
       "/etc/ssh"
       "/etc/machine-id"
       "/var/lib/homelab-bootstrap"
     ];
-    prepare = ''
-      agentFilter=${./agent-backup.filter}
-    ''
-    + builtins.readFile ./backup-prepare.sh;
-    cleanup = ''
-      restart=/run/restic-backups-homelab/restart-units
-      if test -f "$restart"; then
-          while read -r unit; do systemctl start "$unit"; done < "$restart"
+  };
+  services.restic.backups.homelab = {
+    # Only known conversation files may enter the backup from the personal CLI home.
+    dynamicFilesFrom = ''
+      #!${pkgs.runtimeShell}
+      set -eu
+      home=/home/joel/.codex
+      if test -d "$home" && ! test -L "$home"; then
+        ${pkgs.findutils}/bin/find "$home" -regextype posix-extended -type f \
+          -regex '/home/joel/\.codex/((archived_sessions|sessions)/([0-9]+/)*rollout-[0-9a-fA-FTZ:._-]+\.jsonl|session_index\.jsonl)' -print
       fi
     '';
+    exclude = [
+      "auth.json"
+      ".git-credentials"
+      ".netrc"
+      ".env"
+      ".env.local"
+      "*/.codex/log*"
+    ];
   };
 }
