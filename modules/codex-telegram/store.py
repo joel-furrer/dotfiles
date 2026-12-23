@@ -80,7 +80,8 @@ def database(path=QUEUE):
             task INTEGER PRIMARY KEY REFERENCES tasks, pr INTEGER NOT NULL, sha TEXT NOT NULL,
             base TEXT NOT NULL, merged TEXT);
         CREATE TABLE IF NOT EXISTS imports (room INTEGER PRIMARY KEY REFERENCES rooms, sha TEXT NOT NULL);
-        PRAGMA user_version=3;
+        CREATE TABLE IF NOT EXISTS recovery (id INTEGER PRIMARY KEY CHECK(id=1), cutoff INTEGER NOT NULL);
+        PRAGMA user_version=4;
         COMMIT;
     """)
     return db
@@ -99,3 +100,24 @@ def visible(level, task):
     if level == "status-only" or not safe(task["result"]):
         return False
     return level == "full" or (level == "restricted" and task["released"] == 1)
+
+
+def invalidate_restored_queue(db):
+    """Call offline after restoring a matching queue and session snapshot."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "UPDATE tasks SET state='interrupted' WHERE state IN ('pending','queued','running','cancelling')"
+        )
+        db.execute("UPDATE tasks SET notified=state")
+        db.execute("DELETE FROM buttons")
+        db.execute("DELETE FROM requests")
+        db.execute("DELETE FROM progress")
+        db.execute("INSERT OR REPLACE INTO recovery VALUES(1,unixepoch())")
+
+
+if __name__ == "__main__":
+    if not QUEUE.is_file():
+        raise SystemExit("Restore the queue before invalidating decisions")
+    invalidate_restored_queue(database())
+    print("Restored queue suspended and previous approvals invalidated")

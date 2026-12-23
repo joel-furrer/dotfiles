@@ -114,6 +114,24 @@ class Conversation(unittest.TestCase):
         self.update("/retry")
         self.assertEqual(self.task()["state"], "pending")
 
+    def test_offline_recovery(self):
+        self.update("/new scratch")
+        key = self.first(self.update("Example"))
+        with self.db:
+            self.db.execute("INSERT INTO requests(nonce,task) VALUES('unused',1)")
+            self.db.execute("INSERT INTO progress(task) VALUES(1)")
+        store.invalidate_restored_queue(self.db)
+        cutoff = self.db.execute("SELECT cutoff FROM recovery").fetchone()[0]
+        self.assertEqual(self.task()["state"], "interrupted")
+        self.assertEqual(self.task()["notified"], "interrupted")
+        for table in ("requests", "buttons", "progress"):
+            self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+        self.assertIsNone(self.update("/test", date=cutoff))
+        self.assertNotIn("operation", self.update(key, button=True, date=cutoff + 1))
+        self.assertEqual(self.task()["state"], "interrupted")
+        self.update("/test", date=cutoff + 1)
+        self.assertEqual(self.task()["state"], "queued")
+
     def test_privacy_delivery(self):
         for level in ("restricted", "status-only", "full"):
             self.repos["second"]["privacy"] = level
