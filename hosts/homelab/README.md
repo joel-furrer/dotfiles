@@ -80,7 +80,22 @@ sudo -u homelab-agent env HOME=/var/lib/homelab-codex CODEX_HOME=/var/lib/homela
 2. Reply directly to a question or use its buttons. Review prompts before approving. The bot rejects command escalation, additional permissions, secret input and unknown tools. In-sandbox edits may proceed automatically. Only bounded workspace patches qualify for interactive file approvals. The initial task confirmation and local Git confirmations belong to the bot.
 3. Use `/tasks`, `/cancel`, `/retry`, `/git`, `/diff`, `/test`, `/branches`, `/branch NAME`, `/commit MESSAGE` and `/pr` (draft text). Git status and diff refer to the current session's HEAD. Check the diff before committing. Tests execute the project's declared argv without network or login mounts.
 4. Use `/sessions`, `/use ID`, `/rename NAME`, `/archive`, `/restore ID` or `/delete ID`. Deletion requires an archived session and confirmation. It hides the session and retains its files for recovery. Each private topic has its own selection. If [private topics](https://core.telegram.org/bots/api#user) are disabled, use the same menu in the main chat. Groups, forwards and attachments are ignored.
-5. For dotfiles, `/export` creates a patch against the initial snapshot, including committed changes. On homelab, configure your Git identity and GitHub CLI separately. Review `homelab-publish ID` in an SSH terminal. It applies the export to a fresh main checkout, checks paths and secrets, shows the diff and asks for the branch name before pushing and opening a draft PR. Changes to the agent, policy and protected files need manual review outside this command. Resolve conflicts, review CI and merge as a human on GitHub. The bot has no remote write credentials.
+5. For dotfiles, use the GitHub workflow below. For manual publication over SSH, configure your own Git identity and GitHub CLI on homelab and run `homelab-publish ID` after `/export`. This path uses your personal credentials. Review the patch and select a new branch before pushing.
+
+### GitHub workflow
+
+The [GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) is installed only on selected repositories. Set Contents and Pull requests to read/write, Checks and Commit statuses to read-only and disable webhooks. Never grant branch protection bypass. Run `nix develop .#homelab --command python3 modules/codex-telegram/enroll.py` from a private terminal for initial enrollment. Store the downloaded PEM outside the checkout with mode 0600 and retain a protected recovery copy. Rotate with `sops edit hosts/homelab/github.enc.yaml`, deploy and revoke the old key. Only the socket-activated publisher receives the signing identity. It requests short-lived tokens scoped to one repository.
+
+1. Choose a Full project with a declared `github` mapping. Use `/github` to check access and `/sync` to open a fresh main snapshot. The import accepts regular text files up to 4 MB each and 64 MB total. Existing sessions retain their edits. Resolve conflicts by reviewing changes against a new snapshot.
+2. Review `/diff`, run `/test` and request `/export`. This includes session commits. Check the exact export before confirming publication. Only additions and edits to ordinary files are eligible. Deletions, links, hidden files, policy changes and patches larger than 24,000 bytes require manual review.
+3. The publisher applies the patch to the reviewed main revision without checking out files or running hooks. It pushes a new branch and creates a draft PR. Use `/checks` in that session to inspect CI. When all checks pass, the separate merge button marks the draft ready and requests a regular merge tied to the reviewed head SHA. GitHub enforces its repository rules. The service rechecks the base and PR head before merging. GitHub’s merge endpoint pins only the head. For concurrent writers, require an up-to-date branch in the repository rules. If delivery fails, inspect the branch and PR on GitHub before retrying.
+4. A new repository needs both an App installation grant and a reviewed registry entry. Merge requires `allowMerge = true` and nonempty `requiredChecks` matching GitHub Actions check names. The GitHub workflow evaluates the flake and runs the bot tests. It never activates a machine.
+
+### Private reviews and administration
+
+Use the existing Forgejo interface over Tailscale for projects hosted there. Read sensitive local reports over SSH. The dashboard is a status screen and has no file browser. [Official Codex remote connections](https://learn.chatgpt.com/docs/remote-connections) support desktop access to an SSH project. The documented mobile pairing requires an online desktop host. Keep the local App Server on stdio.
+
+Use `/status` for health, `/services` for unit state and categorized journal events, and `/backups` for snapshot and restore timestamps. The [unit policy](operations.nix) controls supported verbs. Only the dedicated admin identity can ask systemd to restart the explicitly listed services. Telegram checks the queue and requires a separate expiring confirmation. A shared job lock prevents a restart from overlapping active work. Neither the agent sandbox nor the Telegram commands expose a privileged shell. Audit with `journalctl -u 'homelab-admin@*' -u 'homelab-github@*'`. SSH, networking, backup deletion, reboot, deployment and rollback are outside this interface.
 
 ### Project policy
 
@@ -110,7 +125,7 @@ SQLite WAL holds selections, tasks, short-lived decisions and the update waterma
 
 Allow 10 minutes for decisions, 15 minutes for queued tasks and 30 minutes per execution. One model turn and one local task can run concurrently in separate sessions. The queue serializes model turns to protect the shared login. Cancellation or interruption may leave partial edits. Inspect `/diff` before retrying. Restarting the worker marks running work interrupted. It never automatically replays a running command. Delivery may repeat after transport failure. Use `/tasks` to redisplay a pending question. Large reports are capped for Telegram. Review the corresponding file over SSH. Only the review group can read reports.
 
-Check `systemctl status homelab-{telegram,agent} homelab-codex-{chat,login}.socket`, `journalctl -u homelab-agent -u homelab-telegram --since today` and the login status privately. If the bot is silent, verify the allowlist, polling exclusivity, network and SOPS deployment. Use `sudo systemctl restart homelab-agent homelab-telegram` after confirming that no work is active. Restore the queue and agent directories from the same backup while both services are stopped. Before starting them, invalidate old buttons, requests and queued decisions and ensure Telegram will not redeliver pre-restore updates. Keep retained reports and archived sessions until manually reviewed. The ChatGPT login is excluded from the agent snapshot.
+Check `systemctl status homelab-{telegram,agent} homelab-codex-{chat,login}.socket`, `journalctl -u homelab-agent -u homelab-telegram --since today` and the login status privately. If the bot is silent, verify the allowlist, polling exclusivity, network and SOPS deployment. Use `sudo systemctl restart homelab-agent homelab-telegram` after confirming that no work is active. Follow the offline recovery procedure below before starting a restored queue. Keep retained reports and archived sessions until manually reviewed. The ChatGPT login is excluded from the agent snapshot.
 
 ## Alerts
 
@@ -118,17 +133,25 @@ For outage alerts, create an external Healthchecks check with a five-minute peri
 
 ## Backup and recovery
 
-Homelab sends encrypted snapshots to `rest:http://school-laptop:8497/homelab/primary/`. The authenticated receiver binds to `tailscale0` and permits appends. Every half hour the sender retries a due daily backup. Before uploading, it quiesces Forgejo and the agent briefly for a consistent local copy. The backup includes `~/dev`, agent state, host identities and local recovery state. Keep offline copies of the recovery age key and encrypted credentials. Configure another destination in `hosts/homelab/backup.nix`.
+Homelab sends encrypted Restic snapshots to the append-only receiver at `rest:http://school-laptop:8497/homelab/primary/` over Tailscale. The timer retries every 30 minutes once the last success is 24 hours old. Keep the receiver online for both upload and verification. Check `/backups` for age, the last ten snapshots and the last verified restore. An old success does not confirm a newer upload.
 
-On homelab, verify the receiver path with `curl --max-time 10 -s -o /dev/null -w '%{http_code}\n' http://school-laptop:8497/homelab/primary/config`. An unauthenticated request should receive 401. For a backup and restore drill, run in Bash:
+The sender copies Forgejo, worker state and Telegram into `/var/cache/homelab-snapshot`. It locks out new work and briefly stops writers for a final consistent pass. Live paths also include imported GitHub snapshots, `~/dev`, SSH and Tailscale identities, machine ID and bootstrap data. Keep the age recovery identity, encrypted SOPS files and recovery instructions separately. ChatGPT authentication and ephemeral GitHub tokens are excluded.
+
+After each completed backup and repository check, `homelab-restore-check` restores the newest snapshot into a private temporary directory with `--verify`. It checks both SQLite databases, workspace and session directories, import references and recovery paths. Allow space for a full restore. To test on demand on homelab, first check for idle services. The first two commands request an early backup. The third can also verify an existing backup independently.
 
 ```bash
+sudo touch /run/restic-backups-homelab.requested
 sudo systemctl start restic-backups-homelab.service
-sudo restic-homelab snapshots
-restore=$(sudo mktemp -d /var/tmp/homelab-restore.XXXXXXXX)
-sudo restic-homelab restore latest --target "$restore"
-sudo sqlite3 -readonly "$restore/var/cache/homelab-snapshot/forgejo/data/forgejo.db" 'PRAGMA integrity_check;'
-sudo restic-homelab check --read-data
+sudo systemctl start homelab-restore-check.service
+systemctl show restic-backups-homelab homelab-restore-check -p Id -p Result
+sudo restic-homelab snapshots --host homelab
 ```
 
-Compare a known file and run `git fsck --full` inside a restored checkout. For service recovery, stop its writers, restore the staged service directory from `var/cache/homelab-snapshot/` to `/var/lib/` with ownership intact, then start it. Keep restored host identities offline until the original node is off. On the laptop, separately authorize retention with `sudo systemctl start restic-receiver-maintenance.service` after reviewing a restore. It verifies the repository, retains 7 daily, 5 weekly and 12 monthly snapshots, then prunes.
+If the receiver is unreachable, check Tailscale and that the laptop is awake. Check `journalctl -u homelab-restore-check` and the backup unit result. The sender suppresses raw Restic output to protect paths. A manual `sudo restic-homelab check --read-data` reads the whole repository.
+
+### Recover a machine or service
+
+1. Keep the original node offline when restoring its identities. On a trusted system, restore a reviewed snapshot ID into a private, empty directory with `sudo restic-homelab restore ID --verify --target "$restore"`. Compare known files and run `git fsck --full` inside restored checkouts. Preserve the current state separately before replacing anything.
+2. Stop the backup timer and all affected writers. Recover Forgejo, `homelab-agent` and `homelab-telegram` from the staged directories under `var/cache/homelab-snapshot/` into `/var/lib/`. Restore `var/lib/homelab-import` from the same snapshot. Preserve ownership, modes and WAL files. Restore host identities and human checkouts separately as needed.
+3. With both bot services stopped and the clock synchronized, run `sudo -u homelab-agent homelab-recover-queue`. This interrupts unfinished tasks, clears outstanding decisions and rejects Telegram messages dated at or before recovery. Check GitHub for publications or merges that occurred after the snapshot. Re-enroll ChatGPT as above.
+4. Start the restored services and timer. Verify Forgejo access, `/status`, `/sessions`, a harmless follow-up and a new backup. Keep the prior state until the checks pass. Retention is a separate action on the laptop. Only after approval, `sudo systemctl start restic-receiver-maintenance.service` verifies the repository, retains 7 daily, 5 weekly and 12 monthly snapshots and prunes.
