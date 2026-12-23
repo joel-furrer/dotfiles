@@ -21,6 +21,9 @@ def run(*args):
 
 def check(root):
     stage = root / "var/cache/homelab-snapshot"
+    agent = stage / "homelab-agent"
+    if any(agent.glob("sessions/*/runtime/log*")) or any(agent.rglob("auth.json")):
+        raise ValueError("Unexpected authentication or diagnostics data")
     for relative in ("forgejo/data/forgejo.db", "homelab-telegram/queue.sqlite"):
         path = stage / relative
         if path.resolve() != path or not path.is_file():

@@ -7,6 +7,7 @@
           nativeBuildInputs = [
             pkgs.git
             pkgs.gitleaks
+            pkgs.rsync
           ];
         }
         ''
@@ -14,6 +15,17 @@
           cp ${./monitoring/dashboard.py} dashboard.py
           cp ${../tests/test_telegram.py} test_telegram.py
           ${pkgs.python3}/bin/python3 -B test_telegram.py
+          # Reuse a dirty staging directory to exercise upgrades from older snapshots.
+          runtime=sessions/1/runtime
+          mkdir -p source/$runtime/sessions stage/$runtime
+          touch source/$runtime/{auth.json,logs_2.sqlite,logs_2.sqlite-wal,unknown.db}
+          touch stage/$runtime/logs_1.sqlite-shm
+          touch source/$runtime/{sessions/turn.jsonl,state_5.sqlite,state_5.sqlite-wal}
+          rsync -a --delete-excluded --filter="merge ${../hosts/homelab/agent-backup.filter}" source/ stage/
+          test -f stage/$runtime/sessions/turn.jsonl
+          test -f stage/$runtime/state_5.sqlite
+          test -f stage/$runtime/state_5.sqlite-wal
+          test "$(find stage -type f | wc -l)" = 3
           touch "$out"
         '';
   };
