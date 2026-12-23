@@ -14,6 +14,8 @@
     privacy = "full";
     inherit source;
     github = "joel-furrer/dotfiles";
+    allowMerge = true;
+    requiredChecks = [ "Nix and bot" ];
     test = [
       "python3"
       "-B"
