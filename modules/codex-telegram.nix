@@ -11,6 +11,7 @@
         }
         ''
           cp ${./codex-telegram}/*.py .
+          cp ${./monitoring/dashboard.py} dashboard.py
           cp ${../tests/test_telegram.py} test_telegram.py
           ${pkgs.python3}/bin/python3 -B test_telegram.py
           touch "$out"

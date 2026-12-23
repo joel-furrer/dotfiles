@@ -133,7 +133,14 @@ def handle(request):
     elif action != "status":
         raise PermissionError("Action denied")
     status = command("systemctl", "show", unit, "--property=ActiveState,SubState,Result,NRestarts")
-    return {"text": unit + "\n" + status}
+    fields = dict(re.findall(r"^(ActiveState|SubState|Result|NRestarts)=([a-z0-9-]+)$", status, re.MULTILINE))
+    if len(fields) != 4:
+        return {"error": "unavailable"}
+    return {
+        "text": f"{unit} · {fields['ActiveState']} / {fields['SubState']}\n"
+        f"Result · {fields['Result']} · Auto-restarts · {fields['NRestarts']}",
+        "running": fields["ActiveState"] == "active",
+    }
 
 
 if __name__ == "__main__":
