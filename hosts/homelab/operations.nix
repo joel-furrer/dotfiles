@@ -14,10 +14,6 @@
     "status"
     "logs"
   ];
-  forgejo = [
-    "status"
-    "logs"
-  ];
   tailscaled = [
     "status"
     "logs"

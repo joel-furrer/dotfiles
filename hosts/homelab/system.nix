@@ -37,8 +37,6 @@
     extraInputRules = ''iifname "enp15s0" ip saddr 192.168.0.45 tcp dport 22 accept'';
     interfaces.tailscale0.allowedTCPPorts = [
       22
-      2222
-      3000
       9090
     ];
   };

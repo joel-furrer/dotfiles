@@ -57,7 +57,7 @@
                 ProtectSystem = "strict";
                 ProtectHome = true;
                 ExecStart =
-                  "${pkgs.python3}/bin/python3 ${./monitoring/heartbeat.py} sshd tailscaled forgejo homelab-dashboard"
+                  "${pkgs.python3}/bin/python3 ${./monitoring/heartbeat.py} sshd tailscaled homelab-dashboard"
                   + lib.optionalString (builtins.pathExists ../hosts/homelab/agent.enc.yaml) " homelab-agent homelab-telegram";
               };
             };

@@ -4,7 +4,6 @@ import json
 import shutil
 import subprocess
 import time
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -55,14 +54,9 @@ def readings():
     state = Path("/sys/class/net/enp15s0/operstate")
     rows["enp15s0"] = state.read_text().strip() if state.is_file() else "absent"
     rows["tailscale0"] = tailscale_status()
-    for name in ("sshd", "tailscaled", "forgejo", "homelab-agent", "homelab-telegram",
+    for name in ("sshd", "tailscaled", "homelab-agent", "homelab-telegram",
                  "restic-backups-homelab"):
         rows[name] = unit(name + ".service")
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:3000/api/healthz", timeout=2) as reply:
-            rows["Forgejo HTTP"] = str(reply.status)
-    except OSError:
-        rows["Forgejo HTTP"] = "unavailable"
     for key, label in (("homelab-ok", "Backup and check"), ("restore-ok", "Verified restore")):
         stamp = Path("/var/lib/restic-status") / key
         rows[label + " (UTC)"] = (

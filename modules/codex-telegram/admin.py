@@ -38,7 +38,7 @@ def health():
             f"CPU {data['CPU utilization']} · RAM {data['RAM used / total']}",
             f"Disk {data['Root disk used / total']} · ↑ {data['Uptime']}",
             " · ".join(temps) or "Temperature —",
-            f"LAN {data['enp15s0']} · Tailscale {data['tailscale0']} · Forgejo HTTP {data['Forgejo HTTP']}",
+            f"LAN {data['enp15s0']} · Tailscale {data['tailscale0']}",
             f"systemd {command('systemctl', 'is-system-running').strip()} · failed {len(names)}",
             *shown[:8],
         ]
