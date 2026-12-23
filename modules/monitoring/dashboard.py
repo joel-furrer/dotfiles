@@ -1,5 +1,6 @@
 """Read-only host status for the private dashboard."""
 import html
+import json
 import shutil
 import subprocess
 import time
@@ -22,6 +23,20 @@ def cpu_sample():
     return sum(values), sum(values[3:5])
 
 
+def tailscale_status():
+    # A healthy TUN device can have operstate "unknown". Never return peer data.
+    try:
+        result = subprocess.run(
+            ["tailscale", "status", "--json"], capture_output=True, timeout=3, check=True
+        )
+        state = json.loads(result.stdout)
+        if state["BackendState"] == "Running" and state["Self"]["Online"] is True:
+            return "online"
+        return "offline"
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        return "unavailable"
+
+
 def readings():
     first, idle = cpu_sample()
     time.sleep(0.2)
@@ -37,9 +52,9 @@ def readings():
         "RAM used / total": f"{(memory['MemTotal']-memory['MemAvailable'])/2**20:.1f} / {memory['MemTotal']/2**20:.1f} GiB",
         "Root disk used / total": f"{disk.used/2**30:.1f} / {disk.total/2**30:.1f} GiB",
     }
-    for name in ("enp15s0", "tailscale0"):
-        state = Path("/sys/class/net") / name / "operstate"
-        rows[name] = state.read_text().strip() if state.is_file() else "absent"
+    state = Path("/sys/class/net/enp15s0/operstate")
+    rows["enp15s0"] = state.read_text().strip() if state.is_file() else "absent"
+    rows["tailscale0"] = tailscale_status()
     for name in ("sshd", "tailscaled", "forgejo", "homelab-agent", "homelab-telegram",
                  "restic-backups-homelab"):
         rows[name] = unit(name + ".service")
@@ -48,11 +63,12 @@ def readings():
             rows["Forgejo HTTP"] = str(reply.status)
     except OSError:
         rows["Forgejo HTTP"] = "unavailable"
-    stamp = Path("/var/lib/restic-status/homelab-ok")
-    rows["Last completed backup and check (UTC)"] = (
-        time.strftime("%F %T", time.gmtime(stamp.stat().st_mtime))
-        if stamp.is_file() else "no successful run recorded"
-    )
+    for key, label in (("homelab-ok", "Backup and check"), ("restore-ok", "Verified restore")):
+        stamp = Path("/var/lib/restic-status") / key
+        rows[label + " (UTC)"] = (
+            time.strftime("%F %T", time.gmtime(stamp.stat().st_mtime))
+            if stamp.is_file() else "no successful run recorded"
+        )
     return rows
 
 

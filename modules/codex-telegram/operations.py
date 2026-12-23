@@ -3,6 +3,7 @@
 import json
 import os
 import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,7 +36,11 @@ def serve(handler):
             raise ValueError("Invalid action")
         print(f"Operator {request['owner']} requested {action}", file=sys.stderr, flush=True)
         result = handler(request)
-        print(f"Operation {action} completed", file=sys.stderr, flush=True)
+        outcome = "denied" if "error" in result else "completed"
+        print(f"Operation {action} {outcome}", file=sys.stderr, flush=True)
+    except subprocess.CalledProcessError as error:
+        program = Path(error.cmd[0]).name
+        print(f"Operation failed in {program} (exit {error.returncode})", file=sys.stderr, flush=True)
     except Exception as error:  # noqa: BLE001 - do not log exception data from remote requests
         print(f"Operation rejected or failed ({type(error).__name__})", file=sys.stderr, flush=True)
     print(json.dumps(result), flush=True)
