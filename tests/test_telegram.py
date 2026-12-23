@@ -1,87 +1,204 @@
-import sqlite3
+import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/codex-telegram"))
+import runtime
+import sandbox
+import store
 import telegram as bot
 
 
-class QueueTest(unittest.TestCase):
+class Conversation(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        root = Path(self.temp.name)
-        self.addCleanup(patch.stopall)
-        patch.object(bot, "STATE", root).start()
-        patch.object(bot, "QUEUE", root / "queue.db").start()
-        self.db = bot.database()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.enterContext(patch.object(store, "ROOT", self.root))
+        self.db = store.database(self.root / "queue")
         self.addCleanup(self.db.close)
-        self.repos = {"sample": {"test": ["true"]}}
+        self.repos = {"scratch": {"privacy": "full", "test": ["true"]}, "second": {"privacy": "restricted"}}
+        self.seq = 0
+        self.sent = []
 
-    def send(self, owner, command):
+    def api(self, method, **payload):
+        self.sent.append(payload)
+        return {"message_id": len(self.sent)}
+
+    def update(self, body, owner=11, topic=0, button=False, reply=None, **extra):
+        self.seq += 1
+        sender = {"id": owner, "is_bot": False}
+        msg = {
+            "from": sender,
+            "chat": {"id": owner, "type": "private"},
+            "text": body,
+            "message_thread_id": topic,
+            **extra,
+        }
+        if reply:
+            msg["reply_to_message"] = {"message_id": reply}
+        data = (
+            {"callback_query": {"from": sender, "message": msg, "data": body}} if button else {"message": msg}
+        )
+        self.last = dict(data, update_id=self.seq)
+        result = bot.consume(self.db, self.last, self.repos, {11, 22})
+        return result[1] if result else None
+
+    def first(self, card):
+        return card["keyboard"][0][0]["callback_data"]
+
+    def task(self):
+        return self.db.execute("SELECT * FROM tasks ORDER BY id DESC").fetchone()
+
+    def test_authorization(self):
+        self.assertIsNone(self.update("/new scratch", owner=42))
+        for extra in (
+            {"forward_origin": {}},
+            {"chat": {"type": "group", "id": 11}},
+            {"via_bot": {}},
+            {"business_connection_id": "1"},
+        ):
+            self.assertIsNone(self.update("/new scratch", **extra))
+        self.assertIsNone(self.db.execute("SELECT * FROM rooms").fetchone())
+
+    def test_callback_scope_replay_and_expiry(self):
+        self.update("/new scratch")
+        nonce = self.first(self.update("Hello"))
+        for owner, topic in ((22, 0), (11, 2)):
+            self.update(nonce, owner, topic, True)
+            self.assertEqual(self.task()["state"], "pending")
+        self.update("!approve 1")
+        self.assertEqual(self.task()["state"], "pending")
+        self.update(nonce, button=True)
+        self.assertEqual(self.task()["state"], "queued")
+        self.assertIsNone(bot.consume(self.db, self.last, self.repos, {11}))
+        self.assertIn("Abgelaufen", self.update(nonce, button=True)["text"])
+        self.update("/cancel")
+        self.assertEqual(self.task()["state"], "cancelled")
+        expired = self.first(self.update("/retry"))
+        self.db.execute("UPDATE buttons SET expires=0")
+        self.db.commit()
+        self.update(expired, button=True)
+        self.assertEqual(self.task()["state"], "pending")
+
+    def test_sessions_and_topics(self):
+        self.update("/new scratch", topic=1)
+        self.update("/rename Repo", topic=1)
+        self.update("/new second", topic=2)
+        self.update("/use 1", topic=2)
+        self.update("Review", topic=2)
+        self.assertEqual(self.task()["room"], 2)
+        self.update("/archive", topic=1)
+        self.update("/restore 1", topic=1)
+        with store.database(self.root / "queue") as reopened:
+            self.assertEqual(bot.Chat(reopened, self.repos, 11, 1).room["name"], "Repo")
+            self.assertIsNone(bot.Chat(reopened, self.repos, 22, 1).room)
+        self.update("/archive", topic=1)
+        nonce = self.first(self.update("/delete 1", topic=1))
+        self.update(nonce, topic=1, button=True)
+        self.assertIn("Abgelaufen", self.update("/restore 1", topic=1)["text"])
+
+    def test_interruption_does_not_requeue(self):
+        self.update("/new scratch hello")
+        self.db.execute("UPDATE tasks SET state='running'")
+        runtime.recover(self.db)
+        self.assertEqual(self.task()["state"], "interrupted")
+        self.update("/retry")
+        self.assertEqual(self.task()["state"], "pending")
+
+    def test_privacy_delivery(self):
+        for level in ("restricted", "status-only", "full"):
+            self.repos["second"]["privacy"] = level
+            self.update("/new second", topic=7)
+            self.update("/diff", topic=7)
+            with self.db:
+                self.db.execute("UPDATE tasks SET state='done',result='example <file>' WHERE state='queued'")
+            bot.updates(self.db, self.repos, {11}, self.api)
+            last = self.sent[-1]
+            self.assertEqual(last["message_thread_id"], 7)
+            self.assertEqual("example &lt;file&gt;" in last["text"], level == "full")
+            if level == "restricted":
+                key = last["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+                self.update(key, topic=7, button=True)
+                bot.updates(self.db, self.repos, {11}, self.api)
+                self.assertIn("example &lt;file&gt;", self.sent[-1]["text"])
+        before = len(self.sent)
+        bot.updates(self.db, self.repos, {11}, self.api)
+        self.assertEqual(len(self.sent), before)
+
+    def test_filter_and_length(self):
+        self.update("/new scratch")
+        self.update("ghp_" + "a" * 36)
+        self.assertIsNone(self.task())
+        sample = "🧪<x>\n" * 2400
+        pieces = list(bot.chunks(sample))
+        self.assertEqual("".join(pieces), sample)
+        self.assertTrue(all(len(p.encode("utf-16-le")) <= 8192 for p in pieces))
+        self.update("/branch ../bad")
+        self.assertIsNone(self.task())
+
+    def test_isolated_git_sources(self):
+        src = self.root / "source"
+        src.mkdir()
+        (src / ".env").write_text("private")
+        (src / "link").symlink_to(src / ".env")
+        (src / "tracked").write_text("original")
+        for i in (1, 2):
+            work = sandbox.workspace({"id": i, "repo": "sample"}, {"source": str(src)})
+            self.assertFalse((work / ".env").exists())
+            self.assertFalse((work / "link").exists())
+            self.assertEqual((work / "tracked").read_text(), "original")
+            (work / "tracked").write_text("changed")
+        self.assertEqual((src / "tracked").read_text(), "original")
+
+    def test_protocol(self):
+        self.update("/new scratch hello")
         with self.db:
-            return bot.dispatch(self.db, owner, command, self.repos)
+            self.db.execute("UPDATE tasks SET state='running'")
+        written = []
+        room = bot.Chat(self.db, self.repos, 11, 0).room
+        rpc = runtime.Protocol(self.db, room, self.task(), "full", written.append)
+        rpc.receive({"id": 1, "result": {}})
+        with self.assertRaises(PermissionError):
+            rpc.receive({"id": 2, "result": {"account": {"type": "apiKey"}}})
+        rpc.receive({"id": 2, "result": {"account": {"type": "chatgpt"}}})
+        self.assertEqual(written[-1]["method"], "thread/start")
+        thread = "11111111-1111-1111-1111-111111111111"
+        rpc.receive({"id": 3, "result": {"thread": {"id": thread}}})
+        rpc.receive({"id": 4, "result": {"turn": {"id": "turn"}}})
+        params = {"threadId": thread, "turnId": "turn", "questions": [{"id": "name", "question": "Name?"}]}
+        rpc.receive({"id": 90, "method": "item/tool/requestUserInput", "params": params})
+        bot.updates(self.db, self.repos, {11}, self.api)
+        self.update("Wrong", reply=12)
+        rpc.replies()
+        self.assertIn(90, rpc.waiting)
+        self.update("Right", reply=1)
+        rpc.replies()
+        self.assertEqual(written[-1]["result"]["answers"]["name"]["answers"], ["Right"])
+        rpc.receive({"id": 91, "method": "item/commandExecution/requestApproval", "params": params})
+        self.assertEqual(written[-1]["result"], {"decision": "decline"})
+        rpc.receive(
+            {"method": "item/completed", "params": dict(params, item={"type": "agentMessage", "text": "OK"})}
+        )
+        rpc.receive(
+            {"method": "turn/completed", "params": dict(params, turn={"id": "turn", "status": "completed"})}
+        )
+        self.assertEqual((rpc.status, rpc.result), (0, "OK"))
+        rpc = runtime.Protocol(
+            self.db, bot.Chat(self.db, self.repos, 11, 0).room, self.task(), "full", written.append
+        )
+        rpc.receive({"id": 2, "result": {"account": {"type": "chatgpt"}}})
+        self.assertEqual(written[-1]["method"], "thread/resume")
 
-    def test_private_origin(self):
-        msg = {"from": {"id": 41, "is_bot": False}, "chat": {"id": 41, "type": "private"},
-               "text": "/approve 1"}
-        self.assertTrue(bot.authorized(msg, [41]))
-        self.assertFalse(bot.authorized(msg, [24]))
-        for change in ({"chat": {"id": 41, "type": "group"}}, {"forward_origin": {}},
-                       {"via_bot": {}}, {"from": {"id": 41, "is_bot": True}}):
-            self.assertFalse(bot.authorized(msg | change, [41]))
-
-    def test_decisions_and_reopen(self):
-        self.send(41, "/new sample Run tests")
-        self.assertEqual(self.send(24, "/approve 1"), "Unknown job.")
-        self.assertEqual(self.send(41, "/approve 1"), "#1 queued.")
-        self.assertEqual(self.send(41, "/approve 1"), "Job is queued.")
-        self.assertEqual(self.send(24, "/logs 1"), "Unknown job.")
-        with sqlite3.connect(bot.QUEUE) as reader:
-            self.assertEqual(reader.execute("SELECT state FROM jobs").fetchone()[0], "queued")
-        self.assertEqual(self.send(41, "/cancel 1"), "#1 cancelled.")
-
-    def test_model_task_needs_owner_approval(self):
-        self.assertIn("/approve", self.send(41, "/new sample Review files"))
-        self.assertEqual(self.db.execute("SELECT state FROM jobs").fetchone()[0], "pending")
-        self.assertEqual(self.send(24, "/approve 1"), "Unknown job.")
-        self.assertEqual(self.send(41, "/reject 1"), "#1 rejected.")
-
-    def test_immutable_parent_draft(self):
-        source = bot.STATE / "workspaces/sample"
-        (source / ".git").mkdir(parents=True)
-        (source / "example").write_text("original")
-        self.send(41, "/new sample Make a change")
-        job = self.db.execute("SELECT * FROM jobs WHERE id=1").fetchone()
-        first = bot.draft_for(job)
-        (first / "example").write_text("proposed")
-        self.assertEqual((source / "example").read_text(), "original")
-        self.db.execute("UPDATE jobs SET state='done' WHERE id=1")
-        self.send(41, "/test 1")
-        second = bot.draft_for(self.db.execute("SELECT * FROM jobs WHERE id=2").fetchone())
-        self.assertEqual((second / "example").read_text(), "proposed")
-        (second / "example").unlink()
-        self.assertEqual((first / "example").read_text(), "proposed")
-        self.assertEqual(self.send(24, "/test 1"), "Select your completed job or an authorized repository.")
-
-    def test_job_updates_follow_current_allowlist_and_survive_restart(self):
-        self.send(41, "/new sample private task text")
-        self.send(24, "/new sample another private task")
-        with self.db:
-            self.db.execute("UPDATE jobs SET state='running'")
-        sent = []
-
-        def deliver(method, **message):
-            sent.append((message["chat_id"], message["text"]))
-
-        bot.send_updates(self.db, [41], deliver)
-        with sqlite3.connect(bot.QUEUE) as reopened:
-            reopened.row_factory = sqlite3.Row
-            bot.send_updates(reopened, [41], deliver)
-            reopened.execute("UPDATE jobs SET events=30, state='done' WHERE owner=41")
-            bot.send_updates(reopened, [41], deliver)
-        self.assertEqual(sent, [(41, "#1 running (0 events)."), (41, "#1 done (30 events).")])
+    def test_policy_defaults(self):
+        path = self.root / "policy"
+        path.write_text(json.dumps({"private": {}, "other": {"privacy": "disabled"}}))
+        with patch.dict(os.environ, WORKSPACE_REGISTRY=str(path)):
+            self.assertEqual(store.registry(), {})
 
 
 if __name__ == "__main__":

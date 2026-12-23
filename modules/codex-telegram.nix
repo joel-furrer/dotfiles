@@ -1,11 +1,20 @@
+{ inputs, ... }:
 {
   perSystem = { pkgs, ... }: {
-    checks.homelab-agent = pkgs.runCommand "homelab-agent-checks" { } ''
-      cp ${./codex-telegram/telegram.py} telegram.py
-      cp ${../tests/test_telegram.py} test_telegram.py
-      ${pkgs.python3}/bin/python3 -B test_telegram.py
-      touch "$out"
-    '';
+    checks.homelab-agent =
+      pkgs.runCommand "homelab-agent-checks"
+        {
+          nativeBuildInputs = [
+            pkgs.git
+            pkgs.gitleaks
+          ];
+        }
+        ''
+          cp ${./codex-telegram}/*.py .
+          cp ${../tests/test_telegram.py} test_telegram.py
+          ${pkgs.python3}/bin/python3 -B test_telegram.py
+          touch "$out"
+        '';
   };
   profiles.homelab =
     {
@@ -15,6 +24,13 @@
       ...
     }:
     let
+      registry = pkgs.writeText "homelab-projects.json" (
+        builtins.toJSON (
+          import ../hosts/homelab/workspaces.nix {
+            source = inputs.self.outPath;
+          }
+        )
+      );
       encrypted = ../hosts/homelab/agent.enc.yaml;
       enabled = builtins.pathExists encrypted;
       endpoints = {
@@ -33,6 +49,7 @@
           findutils
           diffutils
           python3
+          gitleaks
           gnumake
           ripgrep
           socat
@@ -43,6 +60,18 @@
       };
     in
     {
+      environment.systemPackages = [
+        (pkgs.writeShellApplication {
+          name = "homelab-publish";
+          runtimeInputs = [
+            pkgs.gh
+            pkgs.git
+            pkgs.gitleaks
+            pkgs.coreutils
+          ];
+          text = builtins.readFile ./codex-telegram/publish.sh;
+        })
+      ];
       users.groups.homelab-agent = { };
       users.groups.homelab-review = { };
       users.users.joel.extraGroups = [ "homelab-review" ];
@@ -99,16 +128,6 @@
               map (name: "homelab-codex-${name}.socket") (builtins.attrNames endpoints)
             );
             after = config.systemd.services.homelab-agent.requires;
-            preStart = ''
-              workspace=/var/lib/homelab-agent/workspaces/scratch
-              if [ ! -e "$workspace" ]; then
-                tree=$(mktemp -d "$workspace.XXXXXXXX")
-                trap 'rm -rf "$tree"' EXIT
-                git init -q -b main "$tree"
-                git -C "$tree" -c user.name=Homelab -c user.email=agent@localhost commit -q --allow-empty -m "Initialize scratch workspace"
-                mv -T "$tree" "$workspace"
-              fi
-            '';
             unitConfig.ConditionPathExists = "/run/secrets/telegramUsers";
             path = [ tools ];
             environment = {
@@ -123,12 +142,17 @@
               }/store-paths";
               JOB_CA = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
               JOB_CONNECT = "${./codex-telegram/connect.py}";
-              WORKSPACE_REGISTRY = "${../hosts/homelab/workspaces.json}";
+              WORKSPACE_REGISTRY = "${registry}";
             };
             serviceConfig = {
               User = "homelab-agent";
               Group = "homelab-agent";
-              ExecStart = "${pkgs.python3}/bin/python3 ${./codex-telegram/telegram.py} worker";
+              LoadCredential = "users:/run/secrets/telegramUsers";
+              RestartSec = 5;
+              KillMode = "control-group";
+              ProtectKernelTunables = true;
+              ProtectControlGroups = true;
+              ExecStart = "${pkgs.python3}/bin/python3 -B ${./codex-telegram}/runtime.py";
               Restart = "on-failure";
               ProtectHome = true;
               ProtectSystem = "strict";
@@ -155,11 +179,9 @@
             ];
             path = [
               pkgs.systemd
-              tools
             ];
             environment = {
-              JOB_TOOLS = "${tools}/bin";
-              WORKSPACE_REGISTRY = "${../hosts/homelab/workspaces.json}";
+              WORKSPACE_REGISTRY = "${registry}";
             };
             serviceConfig = {
               User = "homelab-agent";
@@ -168,7 +190,7 @@
                 "token:/run/secrets/telegramToken"
                 "users:/run/secrets/telegramUsers"
               ];
-              ExecStart = "${pkgs.python3}/bin/python3 ${./codex-telegram/telegram.py}";
+              ExecStart = "${pkgs.python3}/bin/python3 -B ${./codex-telegram}/telegram.py";
               Restart = "on-failure";
               RestartSec = 10;
               ProtectSystem = "strict";
@@ -182,8 +204,8 @@
                 "/var/lib/homelab-agent"
               ];
               ReadWritePaths = [ "/var/lib/homelab-telegram" ];
-              MemoryMax = "6G";
-              TasksMax = 256;
+              MemoryMax = "256M";
+              TasksMax = 32;
               UMask = "0077";
             };
           };
