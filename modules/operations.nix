@@ -65,6 +65,13 @@
           message = "Invalid homelab operations policy";
         }
       ];
+      dotfiles.backupSource.paths = lib.optional publish "/var/lib/homelab-import";
+      users.groups.homelab-import = { };
+      users.users.homelab-github = lib.mkIf publish {
+        isSystemUser = true;
+        group = "homelab-import";
+      };
+      users.users.homelab-agent.extraGroups = lib.optional publish "homelab-import";
       users.groups.homelab-admin = { };
       users.users.homelab-admin = {
         isSystemUser = true;
@@ -83,7 +90,10 @@
           });
         '';
       };
-      systemd.tmpfiles.rules = [ "f /run/homelab-jobs.lock 0644 root root -" ];
+      systemd.tmpfiles.rules = [
+        "f /run/homelab-jobs.lock 0644 root root -"
+      ]
+      ++ lib.optional publish "d /var/lib/homelab-import 2750 homelab-github homelab-import -";
       systemd.sockets.homelab-admin = socket "admin";
       systemd.services."homelab-admin@" = {
         path = [ pkgs.systemd ];
@@ -133,7 +143,8 @@
             "key:/run/secrets/githubAppKey"
           ]
           // {
-            DynamicUser = true;
+            User = "homelab-github";
+            ReadWritePaths = [ "/var/lib/homelab-import" ];
           };
       };
     };

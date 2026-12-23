@@ -14,7 +14,9 @@ def request(chat, cmd, arg):
             tr("GitHub ist für dieses Projekt nicht aktiviert.", "GitHub is disabled for this project.")
         )
     payload = {"project": chat.room["repo"]}
-    if cmd == "/github":
+    if cmd == "/sync":
+        payload["action"] = "sync"
+    elif cmd == "/github":
         payload["action"] = "info"
     elif cmd in ("/publish", "!publish"):
         parts = arg.split()
@@ -73,12 +75,25 @@ def response(chat, request, result):
                 ),
             )
         )
+    if action == "sync":
+        repo = request["project"]
+        chat.db.execute("UPDATE rooms SET active=0 WHERE owner=? AND topic=?", (chat.owner, chat.topic))
+        sid = chat.db.execute(
+            "INSERT INTO rooms(owner,topic,repo,name) VALUES(?,?,?,?)",
+            (chat.owner, chat.topic, repo, "main " + result["base"][:8]),
+        ).lastrowid
+        chat.db.execute("INSERT INTO imports VALUES(?,?)", (sid, result["base"]))
+        updated = type(chat)(chat.db, chat.repos, chat.owner, chat.topic, "de" if chat.de else "en")
+        return updated.menu()
     if action == "info":
         base = result["base"]
         if "task" not in request:
             return chat.card(
                 f"{name} · main\n{base}",
-                [[(tr("Änderungen prüfen", "Review export"), "/export"), ("PR · CI", "/checks")]],
+                [
+                    [(tr("Neue Sitzung von main", "New session from main"), "/sync")],
+                    [(tr("Änderungen prüfen", "Review export"), "/export"), ("PR · CI", "/checks")],
+                ],
             )
         task = request["task"]
         digest = request["digest"]

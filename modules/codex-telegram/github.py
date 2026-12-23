@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
@@ -70,12 +71,17 @@ def installation(repo, write):
     jwt = (message + b"." + b64(signature)).decode()
     app = api(jwt, f"/repos/{repo}/installation")
     mode = "write" if write else "read"
+    permissions = {"contents": mode, "pull_requests": mode, "checks": "read"}
+    # Installation grants can lag behind App settings. Public statuses are readable
+    # without this grant. The actual status lookup remains mandatory before merge.
+    if app["permissions"].get("statuses") in ("read", "write"):
+        permissions["statuses"] = "read"
     result = api(
         jwt,
         f"/app/installations/{int(app['id'])}/access_tokens",
         {
             "repositories": [repo.split("/")[1]],
-            "permissions": {"contents": mode, "pull_requests": mode, "checks": "read", "statuses": "read"},
+            "permissions": permissions,
         },
     )
     return result["token"], app["app_slug"] + "[bot]"
@@ -151,6 +157,60 @@ def apply_patch(root, patch):
     return git(root, "write-tree").decode().strip()
 
 
+def sync(repo, token, base):
+    # Materialize only inert regular files. Never expose Git history or credentials.
+    destination = Path("/var/lib/homelab-import") / base
+    if destination.is_dir():
+        return {"base": base}
+    with (
+        tempfile.TemporaryDirectory() as workspace,
+        tempfile.TemporaryDirectory(dir=destination.parent) as staging,
+    ):
+        root = Path(workspace)
+        git(root, "init", "-q", "-b", "main")
+        git(
+            root,
+            "fetch",
+            "--depth=1",
+            "--no-tags",
+            f"https://github.com/{repo}.git",
+            "refs/heads/main",
+            token=token,
+        )
+        if git(root, "rev-parse", "FETCH_HEAD").decode().strip() != base:
+            return {"error": "stale"}
+        git(root, "archive", "--format=tar", "--output=snapshot.tar", base)
+        tree = Path(staging) / "tree"
+        tree.mkdir()
+        total = 0
+        with tarfile.open(root / "snapshot.tar") as archive:
+            for entry in archive:
+                path = Path(entry.name)
+                if not entry.isfile() or any(store.EXCLUDE.fullmatch(part) for part in path.parts):
+                    continue
+                total += entry.size
+                if path.is_absolute() or ".." in path.parts or entry.size > 4000000 or total > 64000000:
+                    raise ValueError("Source exceeds import policy")
+                dest = tree / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                data = archive.extractfile(entry).read()
+                if b"\0" in data:
+                    raise ValueError("Binary source")
+                dest.write_bytes(data)
+                dest.chmod(0o750 if entry.mode & 0o111 else 0o640)
+        subprocess.run(
+            ["gitleaks", "dir", "--no-banner", "--redact", str(tree)],
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+        for folder in [tree, *tree.rglob("*")]:
+            if folder.is_dir():
+                folder.chmod(0o2750)
+        tree.rename(destination)
+    return {"base": base}
+
+
 def publish(repo, token, request, base):
     patch = request["patch"].encode()
     digest = hashlib.sha256(patch).hexdigest()
@@ -206,7 +266,7 @@ def handle(request):
     action = request["action"]
     if project["privacy"] != "full" or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise PermissionError("Repository denied")
-    if action not in ("info", "publish", "check", "merge"):
+    if action not in ("info", "publish", "check", "merge", "sync"):
         raise PermissionError("Action denied")
     token, bot = installation(repo, action in ("publish", "merge"))
     base = api(token, f"/repos/{repo}/git/ref/heads/main")["object"]["sha"]
@@ -214,6 +274,8 @@ def handle(request):
         raise ValueError("Invalid branch")
     if action == "info":
         return {"base": base}
+    if action == "sync":
+        return sync(repo, token, base)
     if request["base"] != base:
         return {"error": "stale"}
     if action == "publish":

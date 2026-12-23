@@ -236,7 +236,7 @@ class Chat:
                     "Choose a project → describe a task → review approval. Reply directly to questions. Never send secrets.\n",
                 )
                 + "/new PROJECT · /sessions · /rename NAME · /archive · /restore ID · /delete ID\n"
-                "/tasks · /cancel · /retry · /git · /branches · /diff · /branch NAME · /commit MESSAGE · /test · /pr · /export\n/github · /checks · /status · /backups"
+                "/tasks · /cancel · /retry · /git · /branches · /diff · /branch NAME · /commit MESSAGE · /test · /pr · /export\n/github · /sync · /checks · /status · /backups"
             )
         if cmd == "/settings":
             return self.card("Sprache · Language", [[("Deutsch", "/lang de"), ("English", "/lang en")]])
@@ -334,7 +334,7 @@ class Chat:
             "SELECT * FROM tasks WHERE room=? AND state IN ('pending','queued','running','cancelling')",
             sid,
         )
-        if cmd in ("/github", "/publish", "/checks", "!publish", "!merge"):
+        if cmd in ("/github", "/publish", "/checks", "!publish", "!merge", "/sync"):
             return publication.request(self, cmd, arg)
         if cmd == "/result":
             key, _, page = arg.partition(" ")

@@ -4,6 +4,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import secrets
 import selectors
 import signal
@@ -318,7 +319,13 @@ def run_task(db, task, repos, allowed):
         room = one(db, "SELECT * FROM rooms WHERE id=? AND removed=0", task["room"])
         if not room or room["owner"] not in allowed or room["repo"] not in repos:
             raise PermissionError("Access revoked")
-        status, output = execute(db, room, task, repos[room["repo"]])
+        project = repos[room["repo"]]
+        imported = one(db, "SELECT sha FROM imports WHERE room=?", room["id"])
+        if imported:
+            if not project.get("github") or not re.fullmatch("[0-9a-f]{40}", imported["sha"]):
+                raise PermissionError("Source authorization changed")
+            project = dict(project, source="/var/lib/homelab-import/" + imported["sha"])
+        status, output = execute(db, room, task, project)
         state = "done" if status == 0 else "failed"
         if status:
             reason = "tests" if task["action"] == "test" else "git"
