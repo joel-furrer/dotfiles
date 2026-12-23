@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/codex-telegram"))
+import github
 import operations
 import runtime
 import sandbox
@@ -274,6 +275,87 @@ class Conversation(unittest.TestCase):
             ("admin", {"action": "restart", "unit": "homelab-agent"}),
         )
         self.assertNotIn("operation", self.update(key, button=True))
+
+    def test_patch_scope(self):
+        project = {"source": str(self.root / "clean")}
+        Path(project["source"]).mkdir()
+        root = sandbox.workspace({"id": 1, "repo": "test"}, project)
+        patch_data = b"diff --git a/example b/example\nnew file mode 100644\n--- /dev/null\n+++ b/example\n@@ -0,0 +1 @@\n+safe\n"
+        self.assertRegex(github.apply_patch(root, patch_data), github.SHA)
+        for name in (
+            b"hosts/homelab/workspaces.nix",
+            b".github/workflows/build.yml",
+            b".env",
+            b"modules/operations.nix",
+        ):
+            github.git(root, "read-tree", "HEAD")
+            with self.assertRaises(PermissionError):
+                github.apply_patch(root, patch_data.replace(b"example", name))
+
+    @patch.dict(os.environ, GITHUB_ENABLED="1")
+    def test_github_two_approvals(self):
+        self.repos["sample"] = {"privacy": "full", "github": "org/repo", "allowMerge": True}
+        self.update("/new sample")
+        self.update("/export")
+        with self.db:
+            self.db.execute("UPDATE tasks SET state='done',result='safe diff'")
+        chat = bot.Chat(self.db, self.repos, 11, 0)
+        request = self.update("/publish 1")
+        with patch.object(operations, "call", return_value={"base": "a" * 40}):
+            confirm = chat.perform(request)
+        key = confirm["keyboard"][1][0]["callback_data"]
+        self.assertNotIn("operation", self.update(key, owner=22, button=True))
+        publish = self.update(key, button=True)
+        self.assertEqual(publish["operation"][1]["patch"], "safe diff")
+        self.assertNotIn("operation", self.update(key, button=True))
+        result = {"pr": 13, "sha": "b" * 40, "base": "a" * 40}
+        with patch.object(operations, "call", return_value=result):
+            chat.perform(publish)
+        check = self.update("/checks")
+        with patch.object(operations, "call", return_value=dict(result, green=True)):
+            merge = chat.perform(check)
+        key = merge["keyboard"][-1][0]["callback_data"]
+        action = self.update(key, button=True)["operation"][1]
+        self.assertEqual((action["pr"], action["sha"], action["action"]), (13, "b" * 40, "merge"))
+        self.assertNotIn("operation", self.update(key, button=True))
+
+    def test_github_requires_current_sha_and_green_checks(self):
+        project = {
+            "github": "org/repo",
+            "privacy": "full",
+            "allowMerge": True,
+            "requiredChecks": ["Nix and bot"],
+        }
+        head = "b" * 40
+        request = {"action": "merge", "project": "sample", "base": "a" * 40, "sha": head, "pr": 3}
+        pr = {
+            "user": {"login": "test[bot]"},
+            "state": "open",
+            "head": {"sha": "c" * 40, "repo": {"full_name": "org/repo"}, "ref": "agent/review-1"},
+            "base": {"sha": "a" * 40, "ref": "main"},
+            "mergeable": True,
+            "draft": False,
+        }
+        with (
+            patch.object(store, "registry", return_value={"sample": project}),
+            patch.object(github, "installation", return_value=("fixture", "test[bot]")),
+            patch.object(github, "api") as api,
+        ):
+            base = {"object": {"sha": "a" * 40}}
+            api.side_effect = [base, pr]
+            self.assertEqual(github.handle(request), {"error": "stale"})
+            pr["head"]["sha"] = head
+            api.side_effect = [base, pr, {"total_count": 0, "check_runs": []}, {"total_count": 0}]
+            self.assertEqual(github.handle(request), {"error": "checks"})
+            checks = {
+                "total_count": 1,
+                "check_runs": [
+                    {"app": {"slug": "github-actions"}, "name": "Nix and bot", "conclusion": "success"}
+                ],
+            }
+            api.side_effect = [base, pr, checks, {"total_count": 0}, {"merged": True, "sha": "d" * 40}]
+            self.assertEqual(github.handle(request), {"merged": "d" * 40})
+            self.assertEqual(api.call_args.args[2]["sha"], head)
 
     def test_policy_defaults(self):
         path = self.root / "policy"

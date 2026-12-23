@@ -76,7 +76,10 @@ def database(path=QUEUE):
             cmd TEXT, expires INTEGER);
         CREATE TABLE IF NOT EXISTS progress (
             task INTEGER PRIMARY KEY REFERENCES tasks, message INTEGER, phase TEXT);
-        PRAGMA user_version=2;
+        CREATE TABLE IF NOT EXISTS publications (
+            task INTEGER PRIMARY KEY REFERENCES tasks, pr INTEGER NOT NULL, sha TEXT NOT NULL,
+            base TEXT NOT NULL, merged TEXT);
+        PRAGMA user_version=3;
         COMMIT;
     """)
     return db

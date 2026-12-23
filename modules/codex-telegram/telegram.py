@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 
 import operations
+import publication
 import store
 from presentation import chunks, render, test_summary
 from store import one
@@ -197,6 +198,9 @@ class Chat:
         service, request = card.pop("operation")
         try:
             result = operations.call(service, dict(request, owner=self.owner))
+            if service == "github":
+                with self.db:
+                    return publication.response(self, request, result)
             if result.get("error") == "busy":
                 return self.card(
                     self.tr("Aufgaben aktiv. Neustart gesperrt.", "Tasks active. Restart blocked.")
@@ -232,7 +236,7 @@ class Chat:
                     "Choose a project → describe a task → review approval. Reply directly to questions. Never send secrets.\n",
                 )
                 + "/new PROJECT · /sessions · /rename NAME · /archive · /restore ID · /delete ID\n"
-                "/tasks · /cancel · /retry · /git · /branches · /diff · /branch NAME · /commit MESSAGE · /test · /pr · /export"
+                "/tasks · /cancel · /retry · /git · /branches · /diff · /branch NAME · /commit MESSAGE · /test · /pr · /export\n/github · /checks · /status · /backups"
             )
         if cmd == "/settings":
             return self.card("Sprache · Language", [[("Deutsch", "/lang de"), ("English", "/lang en")]])
@@ -330,6 +334,8 @@ class Chat:
             "SELECT * FROM tasks WHERE room=? AND state IN ('pending','queued','running','cancelling')",
             sid,
         )
+        if cmd in ("/github", "/publish", "/checks", "!publish", "!merge"):
+            return publication.request(self, cmd, arg)
         if cmd == "/result":
             key, _, page = arg.partition(" ")
             task = one(db, "SELECT * FROM tasks WHERE id=? AND room=?", key, sid)
@@ -421,6 +427,11 @@ class Chat:
                 "Git · " + self.room["repo"],
                 [
                     [("Status", "/git"), ("Diff", "/diff"), ("Branches", "/branches")],
+                    *(
+                        [[("GitHub", "/github"), ("PR · CI", "/checks")]]
+                        if project.get("github") and os.getenv("GITHUB_ENABLED") == "1"
+                        else []
+                    ),
                     [("Test", "/test"), (tr("PR-Entwurf", "PR draft"), "/pr")],
                 ],
             )
@@ -644,7 +655,14 @@ def updates(db, repos, allowed, api):
             title += "\n" + tr("Keine Änderungen vorhanden.", "No changes found.")
         if task["result"]:
             if task["action"] == "export" and level == "full":
-                title += f"\nhomelab-publish {number}"
+                if (
+                    task["active"]
+                    and os.getenv("GITHUB_ENABLED") == "1"
+                    and len(task["result"].encode()) <= 24000
+                ):
+                    rows.append([(tr("Veröffentlichung prüfen", "Review publication"), f"/publish {number}")])
+                else:
+                    title += f"\nhomelab-publish {number}"
             if store.visible(level, task):
                 if task["action"] == "test" and state == "done":
                     title += "\n" + test_summary(task["result"], tr)
