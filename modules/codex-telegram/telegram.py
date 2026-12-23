@@ -10,9 +10,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import operations
 import store
-from presentation import chunks as chunks
-from presentation import render, test_summary
+from presentation import chunks, render, test_summary
 from store import one
 
 STATES = {
@@ -152,6 +152,67 @@ class Chat:
             ],
         )
 
+    def admin(self, cmd, arg):
+        tr = self.tr
+        rules = operations.policy()
+        if cmd == "/services":
+            return self.card(tr("Dienste", "Services"), [[(name, "/service " + name)] for name in rules])
+        if cmd in ("/status", "/backups"):
+            request = {"action": "health" if cmd == "/status" else "backups"}
+            rows = [
+                [(tr("Dienste", "Services"), "/services"), ("Backups", "/backups")],
+                [(tr("Aktualisieren", "Refresh"), cmd), ("Menu", "/start")],
+            ]
+        else:
+            verb = {"/service": "status", "/logs": "logs", "/restart": "restart", "!restart": "restart"}[cmd]
+            if verb not in rules.get(arg, []):
+                return self.card(self.invalid)
+            if cmd == "/restart":
+                return self.card(
+                    tr(
+                        f"{arg} kurz stoppen und neu starten? Nur bei ruhender Warteschlange.",
+                        f"Briefly stop and restart {arg}? Only when idle.",
+                    ),
+                    [
+                        [
+                            (tr("Neustart bestätigen", "Confirm restart"), "!restart " + arg),
+                            (tr("Abbrechen", "Cancel"), "/services"),
+                        ]
+                    ],
+                )
+            if cmd == "!restart" and one(
+                self.db, "SELECT 1 FROM tasks WHERE state IN ('running','queued','cancelling')"
+            ):
+                return self.card(tr("Aufgaben aktiv. Neustart gesperrt.", "Tasks active. Restart blocked."))
+            request = {"action": verb, "unit": arg}
+            rows = [[(tr("Aktualisieren", "Refresh"), "/service " + arg)]]
+            if "logs" in rules[arg]:
+                rows[0].append((tr("Ereignisse", "Events"), "/logs " + arg))
+            if "restart" in rules[arg]:
+                rows.append([(tr("Neustart", "Restart"), "/restart " + arg)])
+            rows.append([(tr("Dienste", "Services"), "/services")])
+        return self.card("Homelab", rows) | {"operation": ("admin", request)}
+
+    def perform(self, card):
+        service, request = card.pop("operation")
+        try:
+            result = operations.call(service, dict(request, owner=self.owner))
+            if result.get("error") == "busy":
+                return self.card(
+                    self.tr("Aufgaben aktiv. Neustart gesperrt.", "Tasks active. Restart blocked.")
+                )
+            if "text" in result and store.safe(result["text"]):
+                card["text"] = result["text"]
+                return card
+        except (OSError, ValueError):
+            pass
+        return self.card(
+            self.tr(
+                "Status unklar. Vor erneutem Versuch prüfen.",
+                "Unknown outcome. Check status before retrying.",
+            )
+        )
+
     def dispatch(self, body, callback=False, reply=None):
         db, tr, owner, topic = self.db, self.tr, self.owner, self.topic
         body = body.strip()
@@ -179,14 +240,8 @@ class Chat:
             db.execute("INSERT OR REPLACE INTO prefs VALUES(?,?)", (owner, arg))
             self.de = arg == "de"
             return self.menu()
-        if cmd == "/status":
-            names = ["forgejo", "tailscaled", "homelab-agent", "homelab-telegram", "homelab-dashboard"]
-            proc = subprocess.run(
-                ["systemctl", "is-active", *names], text=True, capture_output=True, timeout=4, check=False
-            )
-            return self.menu(
-                "\n".join(f"{name} · {state}" for name, state in zip(names, proc.stdout.splitlines()))
-            )
+        if cmd in ("/status", "/backups", "/services", "/service", "/logs", "/restart", "!restart"):
+            return self.admin(cmd, arg)
         if cmd in ("/projects", "/repos") or (cmd == "/new" and not arg):
             return self.card(
                 tr("Neue Sitzung", "New session"),
@@ -676,7 +731,11 @@ def transport():
                             api("answerCallbackQuery", callback_query_id=update["callback_query"]["id"])
                         except OSError:
                             pass
-                    deliver(*response, api)
+                    chat, card = response
+                    # Commit update watermark and consume the nonce before any external side effect.
+                    if "operation" in card:
+                        card = chat.perform(card)
+                    deliver(chat, card, api)
             updates(db, repos, allowed, api)
             delay = 1
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

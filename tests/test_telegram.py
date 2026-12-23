@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/codex-telegram"))
+import operations
 import runtime
 import sandbox
 import store
@@ -248,6 +249,31 @@ class Conversation(unittest.TestCase):
         self.assertNotIn("details", self.update("/result 1", owner=22)["text"])
         self.repos["scratch"]["privacy"] = "status-only"
         self.assertNotIn("details", self.update("/result 1")["text"])
+
+    @patch.object(
+        operations,
+        "policy",
+        return_value={"homelab-agent": ["restart", "status", "logs"], "sshd": ["status"]},
+    )
+    def test_admin_confirmations(self, _policy):
+        self.assertNotIn("operation", self.update("/restart sshd"))
+        self.assertNotIn("operation", self.update("!restart homelab-agent"))
+        self.assertNotIn("operation", self.update("/logs sshd"))
+        self.update("/new scratch hello")
+        key = self.first(self.update("/restart homelab-agent"))
+        self.assertNotIn("operation", self.update(key, owner=22, button=True))
+        with self.db:
+            self.db.execute("UPDATE tasks SET state='running'")
+        self.assertNotIn("operation", self.update(key, button=True))
+        with self.db:
+            self.db.execute("UPDATE tasks SET state='done'")
+        self.assertNotIn("operation", self.update(key, button=True))
+        key = self.first(self.update("/restart homelab-agent"))
+        self.assertEqual(
+            self.update(key, button=True)["operation"],
+            ("admin", {"action": "restart", "unit": "homelab-agent"}),
+        )
+        self.assertNotIn("operation", self.update(key, button=True))
 
     def test_policy_defaults(self):
         path = self.root / "policy"

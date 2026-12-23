@@ -1,6 +1,7 @@
 """Codex App Server v2 over stdio. Only the supervisor handles RPC decisions."""
 
 import contextlib
+import fcntl
 import json
 import os
 import secrets
@@ -288,66 +289,77 @@ def queue_loop(model, peer=None):
     while True:
         if peer and not peer.is_alive():
             raise RuntimeError("Local queue stopped")
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute(
-                "UPDATE tasks SET state='expired' WHERE state IN ('pending','queued') AND created<unixepoch()-900"
-            )
-            task = one(
-                db, "SELECT * FROM tasks WHERE state='queued' AND (action='ask')=? ORDER BY id LIMIT 1", model
-            )
+        with open("/run/homelab-jobs.lock", "rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            task = claim(db, model)
             if task:
-                db.execute("UPDATE tasks SET state='running' WHERE id=?", (task["id"],))
+                run_task(db, task, repos, allowed)
         if not task:
             time.sleep(0.5)
-            continue
-        state, text, reason = "failed", "", ""
-        try:
-            room = one(db, "SELECT * FROM rooms WHERE id=? AND removed=0", task["room"])
-            if not room or room["owner"] not in allowed or room["repo"] not in repos:
-                raise PermissionError("Access revoked")
-            status, output = execute(db, room, task, repos[room["repo"]])
-            state = "done" if status == 0 else "failed"
-            if status:
-                reason = "tests" if task["action"] == "test" else "git"
-            if output and (
-                not store.safe(output)
-                or subprocess.run(
-                    ["gitleaks", "stdin", "--redact", "--no-banner"],
-                    input=output.encode(),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=10,
-                    check=False,
-                ).returncode
-            ):
-                state = "blocked"
-            elif output:
-                report = store.ROOT / "reports" / f"task-{task['id']}.txt"
-                if task["action"] == "export" and room["repo"] == "dotfiles" and status == 0:
-                    report = report.with_name(f"export-{task['id']}.patch")
-                report.write_text(output)
-                report.chmod(0o640)
-                text = output if len(output) <= 24000 else output[:24000] + f"\n… SSH · task-{task['id']}.txt"
-        except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-            state = "failed"
-            if isinstance(error, Failure):
-                reason = str(error)
-            elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
-                reason = "timeout"
-            elif isinstance(error, subprocess.CalledProcessError):
-                reason = "source"
-            else:
-                reason = "protocol"
-            print(f"Task {task['id']} stopped in {reason} ({type(error).__name__})", flush=True)
-        with db:
-            db.execute("UPDATE tasks SET state='cancelled' WHERE id=? AND state='cancelling'", (task["id"],))
-            db.execute("DELETE FROM requests WHERE task=?", (task["id"],))
-            db.execute(
-                "UPDATE tasks SET state=?,result=?,phase=? WHERE id=? AND state='running'",
-                (state, text, reason, task["id"]),
-            )
-        print(f"Task {task['id']} finished: {state}", flush=True)
+
+
+def claim(db, model):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "UPDATE tasks SET state='expired' WHERE state IN ('pending','queued') AND created<unixepoch()-900"
+        )
+        task = one(
+            db, "SELECT * FROM tasks WHERE state='queued' AND (action='ask')=? ORDER BY id LIMIT 1", model
+        )
+        if task:
+            db.execute("UPDATE tasks SET state='running' WHERE id=?", (task["id"],))
+    return task
+
+
+def run_task(db, task, repos, allowed):
+    state, text, reason = "failed", "", ""
+    try:
+        room = one(db, "SELECT * FROM rooms WHERE id=? AND removed=0", task["room"])
+        if not room or room["owner"] not in allowed or room["repo"] not in repos:
+            raise PermissionError("Access revoked")
+        status, output = execute(db, room, task, repos[room["repo"]])
+        state = "done" if status == 0 else "failed"
+        if status:
+            reason = "tests" if task["action"] == "test" else "git"
+        if output and (
+            not store.safe(output)
+            or subprocess.run(
+                ["gitleaks", "stdin", "--redact", "--no-banner"],
+                input=output.encode(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            ).returncode
+        ):
+            state = "blocked"
+        elif output:
+            report = store.ROOT / "reports" / f"task-{task['id']}.txt"
+            if task["action"] == "export" and room["repo"] == "dotfiles" and status == 0:
+                report = report.with_name(f"export-{task['id']}.patch")
+            report.write_text(output)
+            report.chmod(0o640)
+            text = output if len(output) <= 24000 else output[:24000] + f"\n… SSH · task-{task['id']}.txt"
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        state = "failed"
+        if isinstance(error, Failure):
+            reason = str(error)
+        elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+            reason = "timeout"
+        elif isinstance(error, subprocess.CalledProcessError):
+            reason = "source"
+        else:
+            reason = "protocol"
+        print(f"Task {task['id']} stopped in {reason} ({type(error).__name__})", flush=True)
+    with db:
+        db.execute("UPDATE tasks SET state='cancelled' WHERE id=? AND state='cancelling'", (task["id"],))
+        db.execute("DELETE FROM requests WHERE task=?", (task["id"],))
+        db.execute(
+            "UPDATE tasks SET state=?,result=?,phase=? WHERE id=? AND state='running'",
+            (state, text, reason, task["id"]),
+        )
+    print(f"Task {task['id']} finished: {state}", flush=True)
 
 
 if __name__ == "__main__":
