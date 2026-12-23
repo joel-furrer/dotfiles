@@ -1,6 +1,5 @@
 """Private Telegram client. Callbacks are opaque, short-lived, single-use capabilities."""
 
-import html
 import json
 import os
 import re
@@ -12,6 +11,8 @@ import urllib.request
 from pathlib import Path
 
 import store
+from presentation import chunks as chunks
+from presentation import render, test_summary
 from store import one
 
 STATES = {
@@ -95,16 +96,6 @@ def authorized(message, users, sender=None):
     )
 
 
-def chunks(text):
-    # Conservative bound counts even astral characters twice. Escape after splitting.
-    while text:
-        end = len(text) if len(text) <= 1900 else max(1, text.rfind("\n", 900, 1900))
-        if end == 1 and len(text) > 1900:
-            end = 1900
-        yield text[:end]
-        text = text[end:]
-
-
 class Chat:
     def __init__(self, db, repos, owner, topic, lang="de"):
         self.db, self.repos, self.owner, self.topic = db, repos, owner, topic
@@ -120,7 +111,7 @@ class Chat:
     def label(self, value):
         return STATES.get(value, value) if self.de else value
 
-    def card(self, text, rows=(), code=False):
+    def card(self, text, rows=(), code=False, markdown=False):
         keyboard = []
         for row in rows:
             buttons = []
@@ -132,13 +123,18 @@ class Chat:
                 )
                 buttons.append({"text": title[:55], "callback_data": nonce})
             keyboard.append(buttons)
-        return {"text": text, "keyboard": keyboard, "code": code}
+        return {"text": text, "keyboard": keyboard, "code": code, "markdown": markdown}
 
     def menu(self, title=""):
         tr = self.tr
         current = self.room
         if current and current["repo"] in self.repos:
-            title = title or f"#{self.sid} · {current['repo']} · {current['name']}\n" + tr(
+            label = (
+                current["repo"]
+                if current["name"] == current["repo"]
+                else f"{current['repo']}  /  {current['name']}"
+            )
+            title = title or f"🗂  {label}  ·  #{self.sid}\n" + tr(
                 "Schreib deine Aufgabe direkt hier.", "Send a task here."
             )
         else:
@@ -202,14 +198,23 @@ class Chat:
                 "SELECT * FROM rooms WHERE owner=? AND topic=? AND archived=? AND removed=0 ORDER BY id DESC",
                 (owner, topic, archived),
             )
-            rows = [
-                [(f"#{r['id']} · {r['repo']} · {r['name']}", f"/use {r['id']}")]
-                for r in rooms
-                if r["repo"] in self.repos
-            ]
+            rows = []
+            for room in rooms:
+                if room["repo"] not in self.repos:
+                    continue
+                mark = "● " if room["active"] else ""
+                name = room["name"] if room["repo"] == room["name"] else f"{room['repo']} / {room['name']}"
+                rows.append([(f"{mark}#{room['id']} · {name}", f"/use {room['id']}")])
+            page = int(arg) if re.fullmatch("[0-9]{1,5}", arg) else 0
+            nav = []
+            if page:
+                nav.append(("‹", f"{cmd} {page - 1}"))
+            if len(rows) > (page + 1) * 8:
+                nav.append(("›", f"{cmd} {page + 1}"))
+            rows = rows[page * 8 : page * 8 + 8] + ([nav] if nav else [])
             return self.card(
                 tr("Sitzungen in diesem Chat oder Thema", "Sessions in this chat or topic"),
-                rows[:40] + [[(tr("Neu", "New"), "/projects"), (tr("Archiv", "Archive"), "/archived")]],
+                rows + [[(tr("Neu", "New"), "/projects"), (tr("Archiv", "Archive"), "/archived")]],
             )
         if cmd in ("/new", "/use", "/restore"):
             repo, _, prompt = arg.partition(" ")
@@ -270,6 +275,12 @@ class Chat:
             "SELECT * FROM tasks WHERE room=? AND state IN ('pending','queued','running','cancelling')",
             sid,
         )
+        if cmd == "/result":
+            key, _, page = arg.partition(" ")
+            task = one(db, "SELECT * FROM tasks WHERE id=? AND room=?", key, sid)
+            if not task or not store.visible(level, task) or task["state"] not in ("done", "failed"):
+                return self.card(self.invalid)
+            return self.result(task, int(page) if re.fullmatch("[0-9]{1,4}", page) else 0)
         if cmd == "/details":
             selected = one(db, "SELECT * FROM tasks WHERE id=? AND room=?", arg, sid)
             if not selected or selected["state"] not in ("failed", "expired", "interrupted"):
@@ -288,6 +299,16 @@ class Chat:
             buttons = [[(tr("Abbrechen", "Cancel"), f"/cancel {active['id']}")]] if active else []
             if rows and rows[0]["state"] in ("failed", "interrupted", "expired"):
                 buttons = recovery(self, rows[0])
+            for recent in rows[:4]:
+                if recent["state"] in ("done", "failed") and store.visible(level, recent):
+                    buttons.append(
+                        [
+                            (
+                                f"#{recent['id']} · " + tr("Ergebnis ansehen", "View result"),
+                                f"/result {recent['id']}",
+                            )
+                        ]
+                    )
             if active and active["state"] == "pending":
                 return self.confirm(active)
             if active:
@@ -404,6 +425,24 @@ class Chat:
             [[(tr("Abbrechen", "Cancel"), f"/cancel {task_id}")]],
         )
 
+    def result(self, task, page=0):
+        parts = list(chunks(task["result"]))
+        if page >= len(parts):
+            return self.card(self.invalid)
+        prefix = f"/result {task['id']} "
+        nav = []
+        if page:
+            nav.append(("‹", prefix + str(page - 1)))
+        if page + 1 < len(parts):
+            nav.append(("›", prefix + str(page + 1)))
+        title = f"#{task['id']} · {page + 1}/{len(parts)}"
+        return self.card(
+            title + "\n" + parts[page],
+            ([nav] if nav else []) + [[(self.tr("Aufgaben", "Tasks"), "/tasks")]],
+            code=task["action"] != "ask",
+            markdown=task["action"] == "ask",
+        )
+
     def confirm(self, task):
         number = str(task["id"])
         tr = self.tr
@@ -465,17 +504,15 @@ def deliver(chat, card, api):
     text = card["text"]
     if not store.safe(text):
         card = chat.card(chat.tr("Ausgabe blockiert", "Output blocked"))
-    parts = list(chunks(card["text"]))
+    parts = list(render(card["text"], card["code"], card["markdown"])) or ["—"]
     for i, part in enumerate(parts):
         data = {
             "chat_id": chat.owner,
             "protect_content": True,
             "link_preview_options": {"is_disabled": True},
-            "text": html.escape(part),
+            "text": part,
             "parse_mode": "HTML",
         }
-        if card["code"]:
-            data["text"] = "<pre>" + data["text"] + "</pre>"
         if chat.topic:
             data["message_thread_id"] = chat.topic
         if card["keyboard"] and i == len(parts) - 1:
@@ -488,7 +525,7 @@ def updates(db, repos, allowed, api):
     tasks = db.execute("""SELECT t.*,r.owner,r.topic,r.repo,r.active FROM tasks t JOIN rooms r ON r.id=t.room
         WHERE r.removed=0 AND t.state NOT IN ('pending','queued','cancelling') AND
         (t.notified!=t.state OR t.state='running' AND
-         (t.last_sent<unixepoch()-45 OR EXISTS(SELECT 1 FROM requests WHERE task=t.id AND message IS NULL AND answer IS NULL)))
+         (t.last_sent<unixepoch()-8 OR EXISTS(SELECT 1 FROM requests WHERE task=t.id AND message IS NULL AND answer IS NULL)))
         ORDER BY t.id""").fetchall()
     for task in tasks:
         repo, owner, number = task["repo"], task["owner"], task["id"]
@@ -498,7 +535,10 @@ def updates(db, repos, allowed, api):
         tr = chat.tr
         level = repos[repo]["privacy"]
         state = task["state"]
-        title = f"#{number} · {repo} · /use {task['room']} · {chat.label(state)}"
+        icon = {"running": "⏳", "failed": "⚠️", "done": "✓", "blocked": "🔒"}.get(state, "•")
+        title = f"{icon}  {repo} · #{number} · {chat.label(state)}"
+        if not task["active"]:
+            title += f" · /use {task['room']}"
         if state == "running" and task["active"] and level == "full":
             requests = db.execute(
                 "SELECT * FROM requests WHERE task=? AND message IS NULL AND answer IS NULL AND expires>unixepoch()",
@@ -544,11 +584,23 @@ def updates(db, repos, allowed, api):
             rows = recovery(chat, task)
         elif state == "done" and task["action"] == "ask":
             rows = [[("Diff", "/diff"), ("Test", "/test"), ("Git", "/git")]]
+        code = False
+        if state == "done" and not task["result"] and task["action"] in ("diff", "export"):
+            title += "\n" + tr("Keine Änderungen vorhanden.", "No changes found.")
         if task["result"]:
             if task["action"] == "export" and level == "full":
                 title += f"\nhomelab-publish {number}"
             if store.visible(level, task):
-                title += "\n\n" + task["result"]
+                if task["action"] == "test" and state == "done":
+                    title += "\n" + test_summary(task["result"], tr)
+                    if task["active"]:
+                        rows.append([(tr("Testbericht", "Test report"), f"/result {number}")])
+                elif len(task["result"]) > 3800 and task["active"]:
+                    title += "\n" + tr("Langes Ergebnis · seitenweise öffnen", "Long result · open by page")
+                    rows.append([(tr("Ergebnis öffnen", "Open result"), f"/result {number}")])
+                else:
+                    code = task["action"] != "ask"
+                    title += "\n\n" + task["result"]
             else:
                 title += f"\nssh joel@homelab cat /var/lib/homelab-agent/reports/task-{number}.txt"
                 if level == "restricted" and task["active"]:
@@ -561,7 +613,7 @@ def updates(db, repos, allowed, api):
                         ]
                     )
         with db:
-            card = chat.card(title, rows, task["action"] != "ask" and store.visible(level, task))
+            card = chat.card(title, rows, code, markdown=task["action"] == "ask" and state == "done")
         previous = one(db, "SELECT * FROM progress WHERE task=?", number)
         if state == "running" and previous:
             if previous["phase"] != title:

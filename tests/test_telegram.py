@@ -226,6 +226,29 @@ class Conversation(unittest.TestCase):
         bot.updates(self.db, self.repos, {11}, self.api)
         self.assertEqual(len(self.sent), 2)
 
+    def test_formatting_does_not_trust_model_html(self):
+        chat = bot.Chat(self.db, self.repos, 11, 0)
+        card = chat.card("**Blau** und `<file>`\n```python\nprint('<&>')\n```\n<a>unsafe</a>", markdown=True)
+        bot.deliver(chat, card, self.api)
+        html = "".join(msg["text"] for msg in self.sent)
+        self.assertIn("<b>Blau</b>", html)
+        self.assertIn("<code>&lt;file&gt;</code>", html)
+        self.assertIn("<pre>print('&lt;&amp;&gt;')", html)
+        self.assertNotIn("<a>", html)
+
+    def test_compact_report_checks_scope_and_current_policy(self):
+        self.update("/new scratch")
+        self.update("/test")
+        with self.db:
+            self.db.execute("UPDATE tasks SET state='done',result=?", ("details\nRan 21 tests in 0.12s\nOK",))
+        bot.updates(self.db, self.repos, {11}, self.api)
+        self.assertIn("21 Tests bestanden", self.sent[-1]["text"])
+        self.assertNotIn("details", self.sent[-1]["text"])
+        self.assertIn("details", self.update("/result 1")["text"])
+        self.assertNotIn("details", self.update("/result 1", owner=22)["text"])
+        self.repos["scratch"]["privacy"] = "status-only"
+        self.assertNotIn("details", self.update("/result 1")["text"])
+
     def test_policy_defaults(self):
         path = self.root / "policy"
         path.write_text(json.dumps({"private": {}, "other": {"privacy": "disabled"}}))
