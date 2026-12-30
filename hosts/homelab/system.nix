@@ -58,6 +58,7 @@
     openssh.authorizedKeys.keyFiles = [
       ./joel.pub
       ./pixel.pub
+      ./wsl-work.pub
     ];
   };
   systemd.sleep.settings.Sleep = {
