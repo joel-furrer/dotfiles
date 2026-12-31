@@ -1,7 +1,5 @@
 { config, inputs, ... }:
 {
-  imports = [ ../../hosts/wsl-work/packages.nix ];
-
   flake.nixosConfigurations.wsl-work = inputs.nixpkgs.lib.nixosSystem {
     modules = [
       inputs.home-manager.nixosModules.home-manager

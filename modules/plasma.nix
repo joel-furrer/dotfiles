@@ -15,22 +15,22 @@
       };
 
       startup.startupScript.solid-color-wallpaper = {
-          # Apply after the theme and panel have initialized the desktops.
-          priority = 4;
-          runAlways = true;
-          text = ''
-              qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript '
-                  for (const desktop of desktops()) {
-                      const plugin = "org.kde.color";
-                      desktop.wallpaperPlugin = plugin;
-                      // Persist the selection even if the plugin is already active.
-                      desktop.currentConfigGroup = [];
-                      desktop.writeConfig("wallpaperplugin", plugin);
-                      desktop.currentConfigGroup = ["Wallpaper", plugin, "General"];
-                      desktop.writeConfig("Color", "#2e2e2e");
-                  }
-              '
-          '';
+        # Apply after the theme and panel have initialized the desktops.
+        priority = 4;
+        runAlways = true;
+        text = ''
+          qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript '
+              for (const desktop of desktops()) {
+                  const plugin = "org.kde.color";
+                  desktop.wallpaperPlugin = plugin;
+                  // Persist the selection even if the plugin is already active.
+                  desktop.currentConfigGroup = [];
+                  desktop.writeConfig("wallpaperplugin", plugin);
+                  desktop.currentConfigGroup = ["Wallpaper", plugin, "General"];
+                  desktop.writeConfig("Color", "#2e2e2e");
+              }
+          '
+        '';
       };
 
       panels = [

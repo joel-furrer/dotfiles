@@ -1,5 +1,6 @@
 # NixOS dotfiles
-See [Homelab operations](hosts/homelab/README.md).
+
+[Homelab operations](hosts/homelab/README.md)
 
 | Flake output | System | Profile |
 | --- | --- | --- |
@@ -11,7 +12,7 @@ The laptop runs NixOS 26.05. WSL and homelab use the locked `nixos-unstable` inp
 
 ## Architecture
 
-`import-tree` loads every Nix file under `modules/` into one flake-parts evaluation. Features contribute NixOS modules to deferred profiles such as `base`, `desktop`, `wsl` and `homelab`. Each profile has type `deferredModule`. Nix merges its contributions when a host imports it. For example, `modules/fish.nix` sets the login shell and manages the user's Fish files together. [Dendritic pattern](https://github.com/mightyiam/dendritic) · [flake-parts](https://flake.parts/) · [import-tree](https://github.com/vic/import-tree)
+`import-tree` discovers Nix files recursively under `modules/`, skipping underscore-prefixed paths. Each discovered file is a flake-parts module, including nested `default.nix` files. Keep data files outside that search or prefix their paths with an underscore. Features contribute NixOS modules to deferred profiles such as `base`, `desktop`, `wsl` and `homelab`. Each profile has type `deferredModule`. Nix merges its contributions when a host imports it. For example, `modules/fish/default.nix` sets the login shell and manages the user's Fish files together. [Dendritic pattern](https://github.com/mightyiam/dendritic) · [flake-parts](https://flake.parts/) · [import-tree](https://github.com/vic/import-tree)
 
 | Path | Purpose |
 | --- | --- |
@@ -21,14 +22,17 @@ The laptop runs NixOS 26.05. WSL and homelab use the locked `nixos-unstable` inp
 | `modules/monitoring.nix` | [Read-only dashboard, alerts and Telegram status](hosts/homelab/README.md#read-only-monitoring) |
 | `modules/hosts/*.nix` | Host composition |
 | `modules/account.nix` | User account and Home Manager integration |
-| `modules/{fish,git,direnv,lf,neovim}.nix` | Shared program configuration |
+| `modules/fish/` | Fish aliases, functions, interactive settings and prompt |
+| `modules/neovim/` | Plugin and language server packages, native Lua configuration and offline check |
+| `modules/{git,direnv,lf}.nix` | Other shared program configuration |
+| `modules/formatting.nix` | treefmt-nix formatter and check |
 | `modules/{desktop,plasma,kitty}.nix` | Desktop, Plasma settings and terminal |
-| `modules/clipboard-browser.nix` | KDE utilities and Windows clipboard integration |
-| `modules/{cli,nix,system,wsl}.nix` | CLI tools, Nix settings, system defaults and WSL |
+| `modules/clipboard-browser.nix` | Desktop clipboard and XDG utilities |
+| `modules/{cli,nix,system}.nix` | CLI tools, Nix settings and system defaults |
+| `modules/wsl/` | NixOS-WSL integration, work packages and Windows clipboard commands |
 | `hosts/school-laptop/hardware-configuration.nix` | Generated hardware configuration for the physical laptop |
 | `hosts/school-laptop/packages.nix` | School software, Packet Tracer, Codex and SwissAddress |
-| `hosts/wsl-work/packages.nix` | Additional work packages imported by the WSL host module |
-| `fish/`, `nvim/`, `kitty/`, `kde/` | Application and desktop configuration files |
+| `kitty/`, `kde/` | Terminal and desktop configuration files |
 
 **Adding a feature.** For example, create `modules/fzf.nix` with the following contents and add it to Git to enable Fish integration on all three hosts.
 
@@ -43,6 +47,21 @@ The laptop runs NixOS 26.05. WSL and homelab use the locked `nixos-unstable` inp
 
 **Adding a host.** Create a top-level module under `modules/hosts/`. Define `flake.nixosConfigurations.<name>` with `inputs.nixpkgs.lib.nixosSystem` and import the matching Home Manager NixOS module alongside the relevant entries from `config.profiles`. Set the host platform, boot configuration and the host's existing `system.stateVersion`. Put hardware files under `hosts/<name>/`. Add a profile when several features need to target the same new group of hosts.
 
+## Formatting and checks
+
+Run these commands from the repository root. Add new files to Git first so the flake and formatter can see them. `git add -N <path>` is sufficient for a local preview.
+
+```sh
+nix fmt
+nix build --no-link --no-update-lock-file .#checks.x86_64-linux.treefmt
+nix build --no-link --no-update-lock-file .#checks.x86_64-linux.neovim
+nix flake check --no-update-lock-file
+```
+
+`nix fmt` edits the working tree using nixfmt (two spaces), StyLua (four spaces), fish_indent and Ruff format (110 columns). The treefmt check formats a separate copy and fails on differences. The generated laptop hardware file, homelab disk layout and the two existing tests are excluded from formatting. The tests still run in the full flake check.
+
+GitHub Actions evaluates all hosts and builds the formatting, offline Neovim and monitoring checks. The full local check also runs the disposable backup VM and needs a builder with KVM. To evaluate without running checks use `nix flake check --no-build --no-update-lock-file`. This cannot validate the physical machines or graphical sessions.
+
 ## Installation
 
 Start with NixOS, flakes enabled, Git, network access and an account with sudo access. Add new source files to Git before building from a Git checkout. To get a fresh copy, run
@@ -56,10 +75,9 @@ cd ~/dotfiles
 
 The flake output is `school-laptop` and the network hostname is `nixos`. The hardware file identifies this laptop's ext4 root and EFI partition. It uses Intel microcode, graphics and NPU support. VirtualBox runs as a host for school VMs. NetworkManager, OpenSSH, printing, Docker and the local SQLite-backed Forgejo LTS service retain their existing configuration. Plasma, SDDM and X11 use German (Switzerland, no dead keys), `ch(de_nodeadkeys)`. The virtual console derives its keymap from the same XKB settings. The locale is `de_CH.UTF-8`.
 
-Build and switch from the existing checkout. The first two Nix commands validate the hosts and build the laptop before the switch.
+Build and switch from the repository root. The first two Nix commands validate the hosts and build the laptop before the switch.
 
 ```sh
-cd /home/joel/dev/probe/dotfiles
 nix flake check --no-update-lock-file
 nix build --no-link --no-update-lock-file .#nixosConfigurations.school-laptop.config.system.build.toplevel
 sudo nixos-rebuild switch --no-update-lock-file --flake .#school-laptop
@@ -84,7 +102,7 @@ nix-store --add-fixed sha256 ~/Downloads/CiscoPacketTracer_901_Ubuntu_64bit.deb
 | `home-manager-school` | Home Manager's `release-26.05` branch, with its nixpkgs input following `nixpkgs-school`. |
 | `nixpkgs-school-tools` | Codex from the laptop's previous unstable snapshot, `a349d4b3ce42`. |
 | `swiss-address` | The public SwissAddress flake at the existing revision `769b0193bc36`, built with `nixpkgs-school`. |
-| `nixpkgs` | The shared unstable input supplies the Packet Tracer 9.0.1 recipe. The laptop builds it with its 26.05 libraries and the local Cisco installer. |
+| `nixpkgs` | Supplies the pure Lua plugin `blink.lib` and the Packet Tracer 9.0.1 recipe. The laptop builds Packet Tracer with its 26.05 libraries and the local Cisco installer. |
 
 Make future declarative changes in this checkout. The original files under `/etc/nixos` are available for recovery. Changing the laptop's NixOS release requires an explicit change to `nixpkgs-school`.
 
@@ -93,27 +111,65 @@ Make future declarative changes in this checkout. The original files under `/etc
 Install the NixOS-WSL distribution on Windows, start it and clone this repository inside it. The default user is `joel`. For a fresh public installation, run the commands below. For the existing work installation, follow the private WSL instructions. [NixOS-WSL installation guide](https://nix-community.github.io/NixOS-WSL/)
 
 ```sh
-nix build --no-link .#nixosConfigurations.wsl-work.config.system.build.toplevel
-sudo nixos-rebuild switch --flake .#wsl-work
+nix build --no-link --no-update-lock-file .#nixosConfigurations.wsl-work.config.system.build.toplevel
+sudo nixos-rebuild switch --no-update-lock-file --flake .#wsl-work
 ```
 
-During the initial migration, Home Manager backs up conflicting unmanaged files such as an existing Neovim `init.lua` with the suffix `.hm-backup`. If that name already exists, archive the older backup before switching. Neovim user data, its plugin lock file and Fish universal variables stay writable by the user.
+During the initial migration, Home Manager backs up conflicting unmanaged files such as an existing Neovim `init.lua` with the suffix `.hm-backup`. If that name already exists, archive the older backup before switching. Home Manager leaves user data, the old Neovim plugin lock and Fish universal variables in place. Start a new Fish session after switching to pick up the new aliases.
 
 ## Fish
 
 | Command | Action |
 | --- | --- |
-| `tr` | Run `eza --tree --icons` |
+| `lt` | Show a tree with icons using `lsd --tree --icon always` |
 | `cl` | Run `clear` |
 | `l` | Run `lsd -l` |
 | `ls` | Run `lsd` |
 | `cpwd` | Copy the current absolute path to the clipboard without a trailing newline |
 
-The four command wrappers accept additional arguments. On KDE, `cpwd` uses the Wayland clipboard. On WSL it uses the Windows clipboard through PowerShell, which requires Windows interop and `powershell.exe` on the WSL path. Neovim uses the same system clipboard. Home Manager installs the functions and the custom prompt from `fish/functions/`, removes obsolete managed links on activation and enables the Direnv hook.
+The interactive aliases accept additional arguments. `tr` now runs Coreutils. Use `lt --depth 2` for a limited tree. Scripts using eza-specific flags need their lsd equivalents. The prompt uses Fish's current user, short hostname and Git prompt, including in deep subdirectories and worktrees. Home Manager selects the built-in Lava theme with the previous highlight overrides, default key bindings, an empty greeting and the Direnv hook.
+
+### WSL clipboard
+
+`cpwd` and Neovim share `wsl-copy` (UTF-8 on stdin) and `wsl-paste` (UTF-8 on stdout). They require Windows interop and `powershell.exe` on PATH. Copy converts LF and CRLF to Windows CRLF. Paste converts CRLF to LF. Neither command adds a final newline. The desktop Fish fallback still uses `wl-copy`.
+
+After switching, the following Fish commands **replace the Windows clipboard contents**. Save anything important first. The first comparison should succeed and the last command should print the current directory.
+
+```fish
+printf 'Grüezi 🌍\nsecond line' | wsl-copy
+printf 'Grüezi 🌍\nsecond line' | cmp - (wsl-paste | psub)
+cpwd
+wsl-paste
+```
+
+In Neovim, yank a line with `"+yy` and paste it into a Windows editor. Copy multiline text there and paste with `"+p`. Both `+` and `*` use the same provider. The normal clipboard setting remains `unnamedplus`.
 
 ## Private WSL extension
 
 The existing work installation extends the public host with local certificates, network settings and a Forgejo service. Its private flake reads the additional sources from `/etc/nixos` and pins Forgejo through a separate package input. The rest of the system uses the shared unstable input. Forgejo repositories and its database are runtime data. Nix copies local flake inputs into the locally readable Nix store. Keep credentials in protected runtime files.
+
+### Preview local changes on the existing work installation
+
+Keep the private extension when testing the work machine. Switching to the public output alone would omit the local certificates, network configuration and Forgejo. From this public checkout, use the following Fish commands to build the extended system with a temporary override. The private flake must have a `dotfiles` input. The override uses the Git-filtered store snapshot and leaves the private lock file unchanged.
+
+```fish
+set -e system
+set src (nix flake archive --no-update-lock-file --json . | jq -er .path)
+and set system (sudo nix build --no-link --print-out-paths --no-write-lock-file \
+    --override-input dotfiles "path:$src" \
+    'path:/etc/nixos/wsl-work#nixosConfigurations.wsl-work.config.system.build.toplevel')
+and nix store diff-closures /run/current-system "$system"
+```
+
+Check that the build succeeded and review the closure changes. To activate exactly that build, run the following command separately in the same Fish session.
+
+```fish
+test -x "$system/bin/switch-to-configuration"; and sudo nixos-rebuild switch --store-path "$system"
+```
+
+This activation leaves the private input pin unchanged. A later rebuild without the override uses its pinned version again. Follow [Updates](#updates) for a persistent pin change.
+
+### Initial private setup
 
 A minimal private flake consuming the published configuration looks like this. Keep the existing work flake and its additional inputs when updating that installation.
 
@@ -128,14 +184,14 @@ A minimal private flake consuming the published configuration looks like this. K
 }
 ```
 
-For an initial deployment, check and build the prepared private flake from its directory. Create a new private destination and install the flake there. The original flake at `/etc/nixos/flake.nix` remains available for rollback.
+For this minimal example, prepare a dedicated directory with only `flake.nix`, `configuration.nix` and a reviewed `flake.lock`. If no lock exists yet, create one with `nix flake lock "path:$PWD"` in that directory. A `path:` reference copies the entire directory into the Nix store, including untracked files. Keep secrets outside it. Run the following commands there, stopping on any error. The original flake at `/etc/nixos/flake.nix` remains available for rollback.
 
 ```sh
-nix flake check "path:$PWD"
-nix build --no-link "path:$PWD#nixosConfigurations.wsl-work.config.system.build.toplevel"
+nix flake check --no-update-lock-file "path:$PWD"
+nix build --no-link --no-update-lock-file "path:$PWD#nixosConfigurations.wsl-work.config.system.build.toplevel"
 sudo mkdir -m 0700 /etc/nixos/wsl-work &&
   sudo cp flake.nix flake.lock configuration.nix /etc/nixos/wsl-work/ &&
-  sudo nixos-rebuild switch --flake 'path:/etc/nixos/wsl-work#wsl-work'
+  sudo nixos-rebuild switch --no-update-lock-file --flake 'path:/etc/nixos/wsl-work#wsl-work'
 ```
 
 All three hosts read the existing Git identity from `~/.gitconfig`. You can also set it per repository or with `includeIf.gitdir`. Run `git var GIT_AUTHOR_IDENT` in a project to check the effective identity.
@@ -157,12 +213,27 @@ Activate the laptop from its checkout with the school laptop command above. For 
 sudo nix flake update --flake path:/etc/nixos/wsl-work dotfiles
 sudo nix flake check --no-update-lock-file path:/etc/nixos/wsl-work
 sudo nix build --no-link --no-update-lock-file 'path:/etc/nixos/wsl-work#nixosConfigurations.wsl-work.config.system.build.toplevel'
-sudo nixos-rebuild switch --flake 'path:/etc/nixos/wsl-work#wsl-work'
+sudo nixos-rebuild switch --no-update-lock-file --flake 'path:/etc/nixos/wsl-work#wsl-work'
 ```
 
 Update the private `certificates` or `extensions` inputs individually when their local sources change. The private Forgejo pin has its own update cycle.
 
 ## Rollback
+
+A rollback selects the preceding system profile generation. It does not restore service databases, user data or flake lock files. Keep separate backups.
+
+### WSL
+
+From inside the distribution, run `sudo nixos-rebuild switch --no-reexec --rollback`. If the normal login fails, use PowerShell instead. List the distributions first and replace `NixOS` with the installed name.
+
+```powershell
+wsl -l -v
+wsl -d NixOS -u root -- /run/current-system/sw/bin/nixos-rebuild switch --no-reexec --rollback
+```
+
+Run the rollback only once. If a restart is needed, save open work before running `wsl --terminate NixOS` and then `wsl -d NixOS`.
+
+### School laptop
 
 Generation 97 was the laptop's first flake activation. To switch back from 97 to the pre-migration generation 96, run the following command. If the laptop fails to boot, select generation 96 in the systemd-boot menu.
 
@@ -170,7 +241,7 @@ Generation 97 was the laptop's first flake activation. To switch back from 97 to
 sudo nixos-rebuild switch --no-reexec --rollback
 ```
 
-After later switches, `--rollback` selects the preceding profile generation. To activate the contents of generation 96 specifically while its profile link exists, use its stored system directly.
+To activate the contents of generation 96 specifically while its profile link exists, use its stored system directly.
 
 ```sh
 sudo nixos-rebuild switch --no-reexec --store-path "$(readlink -e /nix/var/nix/profiles/system-96-link)"
@@ -185,10 +256,16 @@ cd ~
 tar -xf ~/.local/state/school-laptop-pre-flake.05vuxa_c/home.tar .config/fish/config.fish
 ```
 
-On WSL, use `wsl -d NixOS -u root` from PowerShell to run the rollback. If needed, terminate the distribution with `wsl --terminate NixOS` and restart it. Use the distribution name shown by `wsl -l -v`. The original work configuration can also be activated with `sudo nixos-rebuild switch --flake /etc/nixos#nixos`. Service databases and user files require their own backups.
+## Neovim
 
-## Neovim and KDE
+Home Manager installs all 13 plugins from Nixpkgs and generates `init.lua` from [the native Lua configuration](modules/neovim/init.lua). The [module](modules/neovim/default.nix) selects Treesitter parsers and queries for Svelte, HTML, JavaScript, TypeScript and CSS. The packaged grammars take priority over old local installs. Nix supplies Blink's Rust fuzzy matcher. The school package set uses the existing unstable input for the missing Lua helper `blink.lib`.
 
-The shared `nvim/init.lua` uses Neovim's `vim.pack`. On first launch, the plugins, five web Treesitter parsers and native Blink build require network access. Neovim stores plugin revisions in the user's `nvim-pack-lock.json`. Blink builds its library with Cargo when needed. Svelte, Nix and Lua use nvim-lspconfig. Rustaceanvim starts rust-analyzer. Nix supplies language servers, compilers, Rust standard library sources and the Treesitter CLI.
+The first editor start after installation works offline. The old `nvim-pack-lock.json` and optional `vim.pack` checkouts are unused. Change plugins and parsers in Nix and rebuild. The offline check starts Neovim in a fresh home with the Home Manager configuration and package directory, checks the native matcher, parsers, highlighting, mappings and language servers, and verifies that obsolete local parsers and queries cannot shadow the packaged ones.
+
+The Neovim wrapper supplies `nil`, `lua-language-server`, `svelteserver` and `rust-analyzer`. The first three are editor-local. Add them to a project shell if another tool needs them directly. Rustaceanvim uses `rust-analyzer`, which is also installed system-wide to take priority over Rustup's proxy. The compilers, Rust sources, Treesitter CLI, ripgrep and fd remain available system-wide. Nix files use two-space indentation. Space followed by `ff` or `fg` opens Telescope file search or live grep.
+
+When opening a Nix flake, Nil's `nil.nix.flake.autoArchive = true` allows it to fetch missing inputs without a prompt. That operation needs access to the input sources. Normal startup, plugin loading and parser setup do not use the network. Diagnostics and garbage collection remain enabled.
+
+## KDE
 
 Plasma Manager configures the laptop with Breeze Dark, Gruvbox, a top panel and the existing keyboard shortcuts. Each desktop uses Plasma’s native solid-color wallpaper with background `#2e2e2e`. The desktop profile includes Kitty and JetBrainsMono Nerd Font. Git ignores the local KDE reference files.

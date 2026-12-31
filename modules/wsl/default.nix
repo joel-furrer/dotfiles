@@ -1,9 +1,17 @@
+{ inputs, ... }:
 {
   profiles.wsl =
     { lib, pkgs, ... }:
     {
+      imports = [ inputs.nixos-wsl.nixosModules.default ];
+
+      wsl = {
+        enable = true;
+        defaultUser = "joel";
+      };
+      programs.nix-ld.enable = true;
+
       environment.systemPackages = with pkgs; [
-        alejandra
         codex
         devenv
         emacs-pgtk

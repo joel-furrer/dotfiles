@@ -254,7 +254,8 @@
         "nixpkgs-school-tools": "nixpkgs-school-tools",
         "plasma-manager": "plasma-manager",
         "sops-nix": "sops-nix",
-        "swiss-address": "swiss-address"
+        "swiss-address": "swiss-address",
+        "treefmt-nix": "treefmt-nix_2"
       }
     },
     "sops-nix": {
@@ -304,6 +305,26 @@
       "inputs": {
         "nixpkgs": [
           "swiss-address",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796276933,
+        "narHash": "sha256-E2C564piKu5af5zZVZh2xQjz/eH45Dj8o8xRGfzT5L0=",
+        "owner": "numtide",
+        "repo": "treefmt-nix",
+        "rev": "6a8b297e5511e51b6da5b6c72de8ff85aba1dcaf",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "treefmt-nix",
+        "type": "github"
+      }
+    },
+    "treefmt-nix_2": {
+      "inputs": {
+        "nixpkgs": [
           "nixpkgs"
         ]
       },

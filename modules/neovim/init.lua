@@ -19,7 +19,7 @@ vim.api.nvim_create_autocmd("FileType", {
 })
 
 vim.g.mapleader = " "
-if vim.fn.has("wsl") == 1 and vim.fn.executable("wsl-copy") == 1 then
+if vim.fn.has("wsl") == 1 and vim.fn.executable("wsl-copy") == 1 and vim.fn.executable("wsl-paste") == 1 then
     vim.g.clipboard = {
         name = "Windows Clipboard",
         copy = { ["+"] = { "wsl-copy" }, ["*"] = { "wsl-copy" } },
@@ -29,36 +29,23 @@ if vim.fn.has("wsl") == 1 and vim.fn.executable("wsl-copy") == 1 then
 end
 vim.opt.clipboard = "unnamedplus"
 
-vim.pack.add({
-    { src = "https://github.com/ellisonleao/gruvbox.nvim" },
-    { src = "https://github.com/nvim-treesitter/nvim-treesitter", version = "main" },
-    { src = "https://github.com/lewis6991/gitsigns.nvim" },
-    { src = "https://github.com/lukas-reineke/indent-blankline.nvim" },
-    { src = "https://github.com/nvim-lualine/lualine.nvim" },
-    { src = "https://github.com/chentoast/marks.nvim" },
-    { src = "https://github.com/Saghen/blink.lib" },
-    { src = "https://github.com/Saghen/blink.cmp" },
-    { src = "https://github.com/nvim-lua/plenary.nvim" },
-    { src = "https://github.com/nvim-telescope/telescope.nvim" },
-    { src = "https://github.com/mrcjkb/rustaceanvim", version = vim.version.range("^9") },
-    { src = "https://github.com/neovim/nvim-lspconfig" },
-    { src = "https://github.com/stevearc/oil.nvim" },
-})
-
 require("oil").setup()
 require("gitsigns").setup()
+
+vim.lsp.config("nil_ls", {
+    settings = {
+        ["nil"] = {
+            nix = { flake = { autoArchive = true } },
+        },
+    },
+})
 
 vim.lsp.enable("svelte")
 vim.lsp.enable("nil_ls")
 vim.lsp.enable("lua_ls")
 
-require("nvim-treesitter").install({
-    "svelte",
-    "html",
-    "javascript",
-    "typescript",
-    "css",
-})
+-- Prefer the packaged parsers and queries over earlier :TSInstall results in site/.
+vim.opt.runtimepath:prepend(vim.fn.stdpath("data") .. "/site/pack/hm/start/nvim-treesitter-grammars")
 
 vim.api.nvim_create_autocmd("FileType", {
     callback = function()
@@ -82,11 +69,12 @@ require("marks").setup({
     },
 })
 
-local blink = require("blink.cmp")
-if not blink.library_available() then
-    blink.build():wait()
-end
-blink.setup({
+require("blink.cmp").setup({
+    fuzzy = {
+        implementation = "rust",
+        prebuilt_binaries = { download = false },
+    },
+    term = { enabled = true },
     sources = {
         default = {
             "lsp",
